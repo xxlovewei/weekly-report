@@ -813,8 +813,11 @@ def memo_json(db, memo):
 
 
 @router.get("/memos")
-def list_memos(auth=Depends(active_session), db: Session = Depends(get_db)):
-    rows = db.scalars(select(DeploymentMemo).where(DeploymentMemo.author_id == auth[0].id,
+def list_memos(user_id: int | None = None, auth=Depends(active_session), db: Session = Depends(get_db)):
+    owner_id = user_id or auth[0].id
+    if owner_id != auth[0].id and not auth[0].has_role("admin"):
+        raise HTTPException(403, "仅管理员可查看其他人的备忘")
+    rows = db.scalars(select(DeploymentMemo).where(DeploymentMemo.author_id == owner_id,
                                                  DeploymentMemo.deleted_at.is_(None)).order_by(DeploymentMemo.id.desc()))
     return [memo_json(db, memo) for memo in rows]
 

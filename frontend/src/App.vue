@@ -64,6 +64,8 @@ const currentReportWeek = ref(selectedWeek.value)
 const futureReport = computed(() => selectedWeek.value > currentReportWeek.value)
 const workMembers = ref<ReportTab[]>([])
 const workMember = ref<number | null>(null)
+const sidebarMember = ref<number | null>(null)
+const sidebarMembers = ref<ReportTab[]>([])
 const workLoading = ref(false)
 const delegatedWork = computed(() => workMember.value !== null && workMember.value !== user.value?.id)
 const futureWork = computed(() => !!currentWorkWeek.value && selectedWeek.value > currentWorkWeek.value)
@@ -179,6 +181,8 @@ watch(() => route.fullPath, () => {
 }, { flush: 'sync' })
 watch(() => user.value?.id, () => {
   workMember.value = null
+  sidebarMember.value = null
+  sidebarMembers.value = []
   currentWorkWeek.value = ''
   workMembers.value = []
 })
@@ -508,6 +512,9 @@ async function loadPage() {
       if (!tabs.value.some(tab => tab.id === activeTab.value)) activeTab.value = tabs.value[0]?.id || null
       if (activeTab.value) await loadReportMember(activeTab.value)
       return
+    } else if (isAdmin.value && (page.value === 'task-board' || deploymentSection.value === 'memos')) {
+      sidebarMembers.value = (await api<{ members: ReportTab[] }>('/work-context')).members
+      if (!sidebarMembers.value.some(member => member.id === sidebarMember.value)) sidebarMember.value = user.value.id
     } else if (page.value === 'categories') {
       categories.value = await api<Category[]>('/categories')
       categories.value.forEach(item => { categoryDrafts[item.id] = item.name })
@@ -869,7 +876,7 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
         </div>
       </div>
     </aside>
-    <main class="content" :style="{ '--task-font-size': `${taskFontSize}px` }"><div class="page-top" :class="{ 'report-top': page === 'reports' || (page === 'work' && isAdmin), 'page-top-collapsed': pageTopCollapsed }">
+    <main class="content" :style="{ '--task-font-size': `${taskFontSize}px` }"><div class="page-top" :class="{ 'report-top': page === 'reports' || (page === 'work' && isAdmin) || (isAdmin && (page === 'task-board' || deploymentSection === 'memos')), 'page-top-collapsed': pageTopCollapsed }">
       <div class="page-top-leading">
         <button class="icon-btn page-top-toggle" type="button" :aria-label="pageTopCollapsed ? '展开页头' : '收起页头'" :title="pageTopCollapsed ? '展开页头' : '收起页头'" :aria-expanded="!pageTopCollapsed" aria-controls="page-top-details" @click="pageTopCollapsed = !pageTopCollapsed">
           <span aria-hidden="true">{{ pageTopCollapsed ? '↓' : '↑' }}</span>
@@ -919,15 +926,18 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
       <div v-if="page === 'work' && isAdmin && workMembers.length" class="tabs work-member-tabs" role="tablist" aria-label="任务明细成员">
         <button v-for="member in workMembers" :key="member.id" type="button" role="tab" :disabled="workLoading" :aria-selected="(workMember ?? user.id) === member.id" :class="{ selected: (workMember ?? user.id) === member.id }" @click="chooseWorkMember(member.id)">{{ member.name }}<small v-if="member.id === user.id">（本人）</small><small v-else-if="!member.is_active">（已停用）</small></button>
       </div>
+      <div v-if="isAdmin && (page === 'task-board' || deploymentSection === 'memos') && sidebarMembers.length" class="tabs" role="tablist" :aria-label="page === 'task-board' ? '任务看板成员' : '发版备忘成员'">
+        <button v-for="member in sidebarMembers" :key="member.id" type="button" role="tab" :aria-selected="(sidebarMember ?? user.id) === member.id" :class="{ selected: (sidebarMember ?? user.id) === member.id }" @click="sidebarMember = member.id">{{ member.name }}<small v-if="member.id === user.id">（本人）</small><small v-else-if="!member.is_active">（已停用）</small></button>
+      </div>
       <div v-if="page === 'reports' && tabs.length" class="tabs" role="tablist" aria-label="成员"><button v-for="tab in tabs" :key="tab.id" type="button" role="tab" draggable="true" title="拖动调整成员顺序" :aria-selected="activeTab === tab.id" :class="{ selected: activeTab === tab.id, dragging: draggedReportTabId === tab.id }" @click="chooseTab(tab.id)" @dragstart="startReportTabDrag($event, tab.id)" @dragover="allowReportTabDrop" @drop="dropReportTab($event, tab.id)" @dragend="draggedReportTabId = null">{{ tab.name }}<small v-if="tab.is_deleted">（已删除）</small><small v-else-if="!tab.is_active">（已停用）</small></button></div></div>
       <div class="work-area" :class="{ 'review-work-area': page === 'review-records', 'board-work-area': page === 'task-board', 'plan-work-area': planBoardOpen, 'deployment-overview-work-area': deploymentSection === 'overview' }"><p v-if="notice" class="message" :class="{ error: saveStatus === 'failed' || saveStatus === 'conflict' }" role="alert">{{ notice }}</p>
       <p v-if="messageJumpNotice" class="message error" role="alert">{{ messageJumpNotice }}</p>
       <ReviewConfig v-if="page === 'review-config' && isAdmin" :key="user.id" :account-id="user.id" />
-      <Deployments v-else-if="deploymentSection" :key="user.id" :admin="isAdmin" :section="deploymentSection" />
+      <Deployments v-else-if="deploymentSection" :key="`${user.id}-${deploymentSection === 'memos' ? sidebarMember : ''}`" :admin="isAdmin" :section="deploymentSection" :member-id="deploymentSection === 'memos' ? sidebarMember : null" :read-only-memos="isAdmin && sidebarMember !== null && sidebarMember !== user.id" />
       <ScheduledTasks v-else-if="page === 'scheduled-tasks' && isAdmin" :key="user.id" />
       <ReviewRecords v-else-if="page === 'review-records'" ref="reviewRecords" :day="reviewDay" :summary-request="summaryRequest" :refresh-key="reviewRefresh" />
       <MessageCenter v-else-if="page === 'messages'" :admin="isAdmin" :jump-to-message="jumpToMessage" :refresh-key="messagesRefresh" @change="refreshUnread" />
-      <TaskBoard v-else-if="page === 'task-board'" :key="user.id" :target-task="targetTask" :target-refresh="boardTargetRefresh" />
+      <TaskBoard v-else-if="page === 'task-board'" :key="`${user.id}-${sidebarMember}`" :member-id="sidebarMember" :read-only="isAdmin && sidebarMember !== null && sidebarMember !== user.id" :target-task="targetTask" :target-refresh="boardTargetRefresh" />
       <div v-else-if="page === 'work'" :role="futureWork ? 'region' : undefined" :aria-label="futureWork ? '任务计划表' : undefined"
         :class="{ 'plan-list-drop-area': planBoardOpen, 'plan-list-drop-active': planDropActive }"
         @dragover="allowPlanDrop" @dragleave="leavePlanDrop" @drop="dropPlanCard">

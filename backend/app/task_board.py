@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, aliased, joinedload
 from . import main
 from .db import get_db
 from .main import Input, active_session, finish, idempotent, lock_task_changes, validate_task_type, week_row
-from .models import BoardTask, BoardTaskDetail, Notification, Task, TaskPlan, Week
+from .models import BoardTask, BoardTaskDetail, Notification, Task, TaskPlan, Week, User
 
 router = APIRouter(prefix="/api/board-tasks")
 REMINDER_KINDS = ("转交任务", "会议指派")
@@ -197,16 +197,20 @@ def checked_card(db: Session, user_id: int, card_id: int, revision: int, week_st
 
 
 @router.get("")
-def list_cards(auth=Depends(active_session), db: Session = Depends(get_db)):
+def list_cards(user_id: int | None = None, auth=Depends(active_session), db: Session = Depends(get_db)):
     start = main.current_work_week()
-    main.apply_due_plans(db, auth[0].id, start)
+    owner_id = user_id or auth[0].id
+    owner = db.get(User, owner_id)
+    if owner is None or (owner_id != auth[0].id and (not auth[0].has_role("admin") or owner.is_deleted)):
+        raise HTTPException(404, "用户不存在")
+    main.apply_due_plans(db, owner_id, start)
     # 同时读取卡片和周明细，本周尚无明细时优先保留最近一次进度。
     rows = db.execute(select(BoardTask, Week.start_date, Task.status).options(
         joinedload(BoardTask.review_issue), joinedload(BoardTask.deployment_item))
                       .outerjoin(BoardTaskDetail, BoardTaskDetail.board_task_id == BoardTask.id)
                       .outerjoin(Week, Week.id == BoardTaskDetail.week_id)
                       .outerjoin(Task, Task.id == BoardTaskDetail.task_id)
-                      .where(BoardTask.user_id == auth[0].id)
+                      .where(BoardTask.user_id == owner_id)
                       .order_by(BoardTask.position, BoardTask.id, Week.start_date.desc().nulls_last()))
     cards = {}
     for card, linked_week, status in rows:
@@ -220,7 +224,7 @@ def list_cards(auth=Depends(active_session), db: Session = Depends(get_db)):
             payload["has_other_details"] = True
     pending = db.execute(select(Notification.id, Notification.board_task_id, Notification.kind)
                          .join(BoardTask, BoardTask.id == Notification.board_task_id)
-                         .where(BoardTask.user_id == auth[0].id, Notification.user_id == auth[0].id,
+                         .where(BoardTask.user_id == owner_id, Notification.user_id == auth[0].id,
                                 Notification.kind.in_(REMINDER_KINDS), Notification.board_reminded.is_(False))
                          .order_by(Notification.id))
     reminders = [{"id": item.id, "card_id": item.board_task_id, "kind": item.kind} for item in pending]

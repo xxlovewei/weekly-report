@@ -38,7 +38,7 @@ interface Card extends CardFields {
 type Dialog = { kind: 'edit'; card?: Card } | { kind: 'remove' | 'return' | 'transfer'; card: Card }
 interface Reminder { id: number; card_id: number; kind: '转交任务' | '会议指派' }
 const dialogLabels = { edit: '保存', remove: '确认删除', return: '确认移回', transfer: '确认转交' }
-const props = defineProps<{ targetTask?: number | null; targetRefresh?: number; plannedIds?: Set<number>; planBusy?: boolean }>()
+const props = defineProps<{ targetTask?: number | null; targetRefresh?: number; plannedIds?: Set<number>; planBusy?: boolean; memberId?: number | null; readOnly?: boolean }>()
 const emit = defineEmits<{ 'add-plan': [id: number]; 'plan-drag': [id: number | null] }>()
 const planMode = computed(() => props.plannedIds !== undefined)
 
@@ -102,7 +102,7 @@ function chargeValue(card: Card) {
 }
 
 function startProgressDrag(event: PointerEvent, card: Card) {
-  if (event.button !== 0 || busy.value || progressDraft.value) return
+  if (props.readOnly || event.button !== 0 || busy.value || progressDraft.value) return
   const handle = event.currentTarget as HTMLElement
   const track = handle.parentElement?.querySelector('.board-charge-fill')
   if (!track) return
@@ -246,7 +246,7 @@ async function load() {
   } finally { loading.value = false }
 }
 async function refreshBoard() {
-  const board = await api<{ current_week: string; tasks: Card[]; reminders?: Reminder[] }>('/board-tasks')
+  const board = await api<{ current_week: string; tasks: Card[]; reminders?: Reminder[] }>(`/board-tasks${props.memberId ? `?user_id=${props.memberId}` : ''}`)
   cards.value = board.tasks
   weekStart.value = board.current_week
   reminders.value = board.reminders ?? []
@@ -368,7 +368,7 @@ function open(nextAction: Dialog) {
   void nextTick(() => dialog.value?.showModal())
 }
 function editInboxCard(event: MouseEvent | KeyboardEvent, card: Card) {
-  if (card.state !== 'inbox' || (event.target instanceof Element && event.target.closest('button, a'))) return
+  if (props.readOnly || card.state !== 'inbox' || (event.target instanceof Element && event.target.closest('button, a'))) return
   open({ kind: 'edit', card })
 }
 async function loadRecipients() {
@@ -444,7 +444,7 @@ function requestMove(card: Card, state: State) {
   else void perform(() => move(card, state))
 }
 function canDrag(card: Card) {
-  return !busy.value && !card.deployment_archived && !props.planBusy && !props.plannedIds?.has(card.id)
+  return !props.readOnly && !busy.value && !card.deployment_archived && !props.planBusy && !props.plannedIds?.has(card.id)
 }
 function startDrag(event: DragEvent, card: Card) {
   if (!canDrag(card) || progressDraft.value || !event.dataTransfer) { event.preventDefault(); return }
@@ -535,9 +535,9 @@ function drop(event: DragEvent, state: State) {
         <h2>{{ column.name }}</h2>
         <button v-if="planMode && column.state === 'inbox'" type="button" class="icon-btn" aria-label="添加任务" aria-haspopup="dialog"
           :disabled="busy || planBusy" @click="open({ kind: 'edit' })">＋</button>
-        <button v-else-if="column.state === 'inbox'" type="button" class="primary-button"
+        <button v-else-if="column.state === 'inbox' && !readOnly" type="button" class="primary-button"
           :disabled="busy" @click="open({ kind: 'edit' })">＋ 添加任务</button>
-        <button v-else-if="!planMode && column.state === 'in_progress'" type="button" class="secondary-button"
+        <button v-else-if="!planMode && !readOnly && column.state === 'in_progress'" type="button" class="secondary-button"
           :disabled="busy || !canContinue" @click="continueThisWeek">添加到本周工作</button>
       </header>
       <div class="board-card-list">
@@ -587,7 +587,7 @@ function drop(event: DragEvent, state: State) {
                   :aria-label="`${plannedIds?.has(card.id) ? '已加入计划' : '加入计划'}：${card.name || '未命名任务'}`"
                   @click="canDrag(card) && emit('add-plan', card.id)">{{ plannedIds?.has(card.id) ? '已加入' : '加入计划' }}</button>
               </div>
-              <div v-else-if="card.state !== 'done' && !card.deployment_plan_id" class="board-card-actions">
+              <div v-else-if="!readOnly && card.state !== 'done' && !card.deployment_plan_id" class="board-card-actions">
                 <button type="button" class="icon-btn" aria-label="转交任务" aria-haspopup="dialog"
                   :disabled="busy || card.has_other_details" :title="card.has_other_details ? '已有历史周明细，无法转交' : '转交任务'"
                   @click="open({ kind: 'transfer', card })">
@@ -606,7 +606,7 @@ function drop(event: DragEvent, state: State) {
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 14h10l1-14M10 10v6m4-6v6"/></svg>
                 </button>
               </div>
-              <span v-if="card.state === 'done' || (planMode && card.state === 'in_progress')" class="board-charge-value" role="meter" aria-label="完成状态"
+              <span v-if="card.state === 'done' || ((planMode || readOnly) && card.state === 'in_progress')" class="board-charge-value" role="meter" aria-label="完成状态"
                 aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Number.parseInt(chargeValue(card))">{{ chargeValue(card) }}</span>
               <template v-else-if="card.state === 'in_progress'">
                 <span class="board-charge-value" aria-hidden="true">{{ chargeValue(card) }}</span>

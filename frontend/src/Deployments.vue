@@ -5,7 +5,7 @@ import { api } from './api'
 import { deploymentLocation, type DeploymentSection } from './deploymentRoutes'
 import GitLabRefPicker from './GitLabRefPicker.vue'
 
-const props = defineProps<{ admin: boolean; section: DeploymentSection }>()
+const props = defineProps<{ admin: boolean; section: DeploymentSection; memberId?: number | null; readOnlyMemos?: boolean }>()
 
 interface Version {
   id: number; number: string; branch: string | null; branch_url: string | null; sha: string | null
@@ -136,7 +136,7 @@ async function loadPlans() {
 async function loadTab() {
   if (tab.value === 'overview') await loadOverview()
   if (tab.value === 'plans') await loadPlans()
-  if (tab.value === 'memos') memos.value = await api<Memo[]>('/deployments/memos')
+  if (tab.value === 'memos') memos.value = await api<Memo[]>(`/deployments/memos${props.memberId ? `?user_id=${props.memberId}` : ''}`)
 }
 async function showSection(next: DeploymentSection, query?: LocationQueryRaw) {
   await router.push(deploymentLocation(next, query))
@@ -424,7 +424,7 @@ async function saveForm() {
   <Teleport v-if="tab !== 'overview'" defer to="#deployment-page-actions">
     <template v-if="tab === 'memos'">
       <label class="release-memo-status">备忘状态<select v-model="memoStatus"><option value="pending">未完成</option><option value="done">已完成</option><option value="all">全部</option></select></label>
-      <button type="button" class="primary-button" :disabled="busy || !configured.length" @click="openForm('memo')">新增备忘</button>
+      <button v-if="!readOnlyMemos" type="button" class="primary-button" :disabled="busy || !configured.length" @click="openForm('memo')">新增备忘</button>
     </template>
     <template v-else-if="admin">
       <button type="button" class="primary-button" :disabled="busy || !configured.length" @click="openForm('plan')">新增发版计划</button>
@@ -542,14 +542,14 @@ async function saveForm() {
           <p v-if="memo.notes" class="release-notes">{{ memo.notes }}</p>
         </div>
         <div class="release-memo-actions">
-          <button v-if="!memo.version" class="mini-button" :disabled="busy || !configured.some(p => p.id === memo.project_id && p.network === memo.network)" @click="openForm('memo', memo)">编辑</button>
-          <button class="mini-button danger" :disabled="busy" @click="deleteMemo(memo)">删除</button>
+          <button v-if="!readOnlyMemos && !memo.version" class="mini-button" :disabled="busy || !configured.some(p => p.id === memo.project_id && p.network === memo.network)" @click="openForm('memo', memo)">编辑</button>
+          <button v-if="!readOnlyMemos" class="mini-button danger" :disabled="busy" @click="deleteMemo(memo)">删除</button>
         </div>
         <details>
           <summary>发版进度（{{ memo.targets.filter(item => item.done).length }}/{{ memo.targets.length }}）</summary>
           <div class="release-targets">
             <label v-for="item in memo.targets" :key="item.site">
-              <input type="checkbox" :checked="item.done" :disabled="busy || !item.can_complete"
+              <input type="checkbox" :checked="item.done" :disabled="busy || readOnlyMemos || !item.can_complete"
                 @change="item.plan_id && item.item_id && toggleCompletion($event, item.plan_id, item.item_id, item.done)" />
               {{ siteName(item.site) }}<small v-if="item.baseline_covered">已由基线覆盖</small><small v-else-if="!item.plan_id">待纳入清单</small>
             </label>
