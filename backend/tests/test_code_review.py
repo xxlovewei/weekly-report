@@ -1,8 +1,60 @@
 from datetime import datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 from .test_api import clean_db, client, mutate
 from .test_meeting_assignments import current_week
 from app.reviews import SHANGHAI
+from app import gitlab
+
+
+def test_project_branch_filters_use_current_repository_and_round_trip_to_worker(monkeypatch):
+    admin, alice = client("admin"), client("alice")
+    base = "https://git.example.com"
+    payload = {"name": "Demo", "url": f"{base}/team/demo"}
+    projects = "/api/reviews/projects"
+    branches_url = "/api/reviews/gitlab/branches"
+    monkeypatch.setenv("REVIEW_GITLAB_URLS", base)
+    monkeypatch.setenv("DEPLOYMENT_GITLAB_TOKENS", '{"https://git.example.com":"test-only"}')
+    monkeypatch.setenv("REVIEW_WORKER_TOKEN", "test-worker")
+    calls = []
+
+    def upstream(url, token):
+        assert token == "test-only"
+        path = urlsplit(url)
+        assert path.path == "/api/v4/projects/team%2Fdemo/repository/branches"
+        params = parse_qs(path.query)
+        calls.append(params)
+        names = ["main"] if params["page"] == ["1"] else ["release/1"]
+        return [{"name": name, "commit": {"id": "a" * 40}} for name in names], "2" if names == ["main"] else ""
+
+    monkeypatch.setattr(gitlab, "read_gitlab_json", upstream)
+    assert alice.post(branches_url, json={"url": payload["url"]}).status_code == 403
+    assert admin.post(branches_url, json={"url": base + ".other/team/demo"}).status_code == 422
+    page = admin.post(branches_url, json={"url": payload["url"], "search": "release/", "page": 2}).json()
+    assert [ref["name"] for ref in page["items"]] == ["release/1"] and not page["has_more"]
+    assert calls[-1]["search"] == ["release/"]
+    project = admin.post(projects, json=payload).json()
+    path = f"{projects}/{project['id']}"
+    assert project["branch_exclusions_enabled"] is True
+    assert project["excluded_branch_substrings"] == ["/"] and project["review_branches"] == []
+    changed = {**payload, "excluded_branch_substrings": [" / ", "old", " ", "/"],
+               "review_branches": ["main", "release/1", "main"]}
+    assert admin.put(path, json={**changed, "review_branches": ["main", "other"]}).status_code == 422
+    saved = admin.put(path, json=changed).json()
+    assert saved["excluded_branch_substrings"] == ["/", "old"] and saved["review_branches"] == ["main", "release/1"]
+
+    # 已选分支保存后即使 GitLab 暂时离线，也能关闭排除、保留文本或取消选择。
+    calls.clear()
+    disabled = admin.put(path, json={**changed, "branch_exclusions_enabled": False}).json()
+    assert disabled["branch_exclusions_enabled"] is False and disabled["skip_slash_branches"] is False
+    assert disabled["excluded_branch_substrings"] == ["/", "old"]
+    assert admin.put(path, json={**payload, "skip_slash_branches": False}).json() == disabled
+    assert admin.delete(path).status_code == 200
+    assert admin.put(projects, json={"projects": [payload]}).json() == [disabled]
+    worker = admin.get("/api/reviews/worker/projects", headers={"Authorization": "Bearer test-worker"}).json()
+    assert worker["projects"] == [disabled]
+    assert admin.put(path, json={**payload, "review_branches": []}).json()["review_branches"] == []
+    assert calls == []
 
 
 def test_common_review_projects_are_shared_and_only_admin_can_change_them():

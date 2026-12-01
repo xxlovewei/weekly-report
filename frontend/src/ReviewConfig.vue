@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, credentialApi } from './api'
+import GitLabRefPicker from './GitLabRefPicker.vue'
 
 const props = defineProps<{ accountId: number }>()
 interface ProjectInput {
   name: string; alias: string; url: string
-  gitlab_url: string | null; gitlab_id: number | null; skip_slash_branches: boolean
+  gitlab_url: string | null; gitlab_id: number | null
+  branch_exclusions_enabled: boolean; excluded_branch_substrings: string[]; review_branches: string[]
   deployment_level: 'national' | 'regional' | null
   deployment_network: 'internal' | 'external' | 'dedicated' | null
 }
@@ -13,12 +15,19 @@ type Project = ProjectInput & { id: number; is_common: boolean }
 interface GitLabProject {
   id: number; name: string; web_url: string; path_with_namespace: string
 }
-const blankProject = (): ProjectInput => ({ name: '', alias: '', url: '', gitlab_url: null, gitlab_id: null, skip_slash_branches: true, deployment_level: null, deployment_network: null })
+const blankProject = (): ProjectInput => ({
+  name: '', alias: '', url: '', gitlab_url: null, gitlab_id: null, deployment_level: null, deployment_network: null,
+  branch_exclusions_enabled: true, excluded_branch_substrings: ['/'], review_branches: [],
+})
 const networkLabels = { internal: '内服网', external: '外服网', dedicated: '专网' }
 const projects = ref<Project[]>([]), discovered = ref<GitLabProject[]>([]), selected = ref<number[]>([])
 const left = ref<number[]>([]), right = ref<number[]>([]), search = ref(''), discoveredBase = ref('')
 const editing = ref<Project | null>(null), editor = ref<HTMLDialogElement | null>(null)
+const editorOpen = ref(false)
 const draft = reactive(blankProject())
+const repository = computed(() => ({
+  url: draft.url.trim(), gitlab_url: draft.gitlab_url?.trim() || null, gitlab_id: draft.gitlab_id || null,
+}))
 const connection = reactive({ url: '', username: '', password: '', token: '', mode: 'token' })
 const busy = ref(false), error = ref(''), feedback = ref('')
 const storageKey = `zhoubao.review.gitlab.${props.accountId}`
@@ -94,13 +103,14 @@ function move(add: boolean) {
 }
 function saveSelection() {
   void perform(async () => {
-    const removed_ids: number[] = [], added: ProjectInput[] = []
+    const removed_ids: number[] = [], added: Pick<ProjectInput, 'name' | 'url' | 'gitlab_url' | 'gitlab_id'>[] = []
     for (const item of discovered.value) {
       const saved = projects.value.find(project => matches(project, item))
       if (!selected.value.includes(item.id)) {
         if (saved) removed_ids.push(saved.id)
       } else if (!saved) {
-        added.push({ ...blankProject(), name: item.name, url: item.web_url, gitlab_url: discoveredBase.value, gitlab_id: item.id })
+        // 重新加入已停用的项目时，由服务端恢复它原来的分支配置。
+        added.push({ name: item.name, url: item.web_url, gitlab_url: discoveredBase.value, gitlab_id: item.id })
       }
     }
     projects.value = await api<Project[]>('/reviews/projects', 'PUT', { removed_ids, projects: added })
@@ -109,16 +119,22 @@ function saveSelection() {
 }
 function openProject(project?: Project) {
   editing.value = project || null
-  Object.assign(draft, project || blankProject())
+  const values = project || blankProject()
+  Object.assign(draft, values, {
+    excluded_branch_substrings: values.excluded_branch_substrings.length ? [...values.excluded_branch_substrings] : [''],
+    review_branches: [...values.review_branches],
+  })
+  error.value = ''
+  editorOpen.value = true
   editor.value?.showModal()
 }
 function saveProject() {
   const id = editing.value?.id
   void perform(async () => {
-    const { name, alias, url, gitlab_url, gitlab_id, skip_slash_branches, deployment_level, deployment_network } = draft
+    const { name, alias, branch_exclusions_enabled, excluded_branch_substrings, review_branches, deployment_level, deployment_network } = draft
     await api(id ? `/reviews/projects/${id}` : '/reviews/projects', id ? 'PUT' : 'POST', {
-      name, alias, url, gitlab_url: gitlab_url || null, gitlab_id: gitlab_id || null,
-      skip_slash_branches, deployment_level, deployment_network,
+      name, alias, ...repository.value, branch_exclusions_enabled, review_branches, deployment_level, deployment_network,
+      excluded_branch_substrings: [...new Set(excluded_branch_substrings.map(term => term.trim()).filter(Boolean))],
     })
     projects.value = await api<Project[]>('/reviews/projects')
     syncSelection(); editor.value?.close(); feedback.value = '已保存审查项目'
@@ -170,7 +186,12 @@ function removeProject(project: Project) {
   <section class="panel review-panel">
     <div class="review-panel-head"><h2>审查项目</h2><button class="primary-button" type="button" :disabled="busy" @click="openProject()">＋ 手动新增</button></div>
     <div v-for="project in projects" :key="project.id" class="review-project">
-      <div><strong>{{ project.alias }}</strong><p>{{ project.name }}</p><a :href="project.url" target="_blank" rel="noopener noreferrer">{{ project.url }}</a><p>分支范围：{{ project.skip_slash_branches ? '只审查名称不含 / 的分支' : '所有分支' }}</p><p>部署配置　{{ project.deployment_level && project.deployment_network ? `${project.deployment_level === 'national' ? '国铁级' : '路局级'} · ${networkLabels[project.deployment_network]}` : '待配置' }}</p></div>
+      <div>
+        <strong>{{ project.alias }}</strong><p>{{ project.name }}</p><a :href="project.url" target="_blank" rel="noopener noreferrer">{{ project.url }}</a>
+        <p>审查的分支名：{{ project.review_branches.join('、') || '所有分支' }}</p>
+        <p>排除分支：{{ project.branch_exclusions_enabled && project.excluded_branch_substrings.length ? '名称包含 ' + project.excluded_branch_substrings.join('、') : '无' }}</p>
+        <p>部署配置　{{ project.deployment_level && project.deployment_network ? `${project.deployment_level === 'national' ? '国铁级' : '路局级'} · ${networkLabels[project.deployment_network]}` : '待配置' }}</p>
+      </div>
       <div class="top-actions">
         <button class="mini-button" type="button" :disabled="busy" @click="toggleCommon(project)">{{ project.is_common ? '取消常用' : '设为常用' }}</button>
         <button class="mini-button" type="button" :disabled="busy" @click="openProject(project)">编辑</button>
@@ -179,19 +200,36 @@ function removeProject(project: Project) {
     </div>
     <p v-if="!projects.length" class="empty">暂无审查项目</p>
   </section>
-  <dialog ref="editor" class="review-dialog">
+  <dialog ref="editor" class="review-dialog" @close="editorOpen = false">
     <form class="stack-form" @submit.prevent="saveProject">
       <h2>{{ editing ? '编辑审查项目' : '手动新增审查项目' }}</h2>
       <label>项目名称<input v-model="draft.name" maxlength="250" required /></label>
       <label>项目别名<input v-model="draft.alias" maxlength="250" :placeholder="draft.name || '默认使用项目名称'" /></label>
-      <label>项目 URL<input v-model="draft.url" type="url" maxlength="1000" required /></label>
-      <label>GitLab 实例地址<input v-model="draft.gitlab_url" type="url" maxlength="1000" /></label>
-      <label>GitLab 项目 ID<input v-model.number="draft.gitlab_id" type="number" min="1" step="1" /></label>
+      <label>项目 URL<input v-model="draft.url" type="url" maxlength="1000" required @input="draft.review_branches = []" /></label>
+      <label>GitLab 实例地址<input v-model="draft.gitlab_url" type="url" maxlength="1000" @input="draft.review_branches = []" /></label>
+      <label>GitLab 项目 ID<input v-model.number="draft.gitlab_id" type="number" min="1" step="1" @input="draft.review_branches = []" /></label>
       <label>部署级别<select v-model="draft.deployment_level"><option :value="null">待配置</option><option value="national">国铁级</option><option value="regional">路局级</option></select></label>
       <label>部署网络<select v-model="draft.deployment_network"><option :value="null">待配置</option><option value="internal">内服网</option><option value="external">外服网</option><option value="dedicated">专网</option></select></label>
-      <label class="review-checkbox"><input v-model="draft.skip_slash_branches" type="checkbox" />只审查名称不含 / 的分支</label>
+      <GitLabRefPicker v-if="editorOpen" :key="JSON.stringify(repository)" v-model:branches="draft.review_branches"
+        kind="branches" :review-project="repository" :disabled="busy || !repository.url" />
+      <div class="branch-exclusions">
+        <label class="review-checkbox"><input v-model="draft.branch_exclusions_enabled" type="checkbox" />审查排除的分支分支名：</label>
+        <template v-if="draft.branch_exclusions_enabled">
+          <div v-for="(_, index) in draft.excluded_branch_substrings" :key="index" class="exclusion-row">
+            <input v-model="draft.excluded_branch_substrings[index]" :aria-label="`排除字符串 ${index + 1}`" maxlength="1000" placeholder="分支名包含的字符串" />
+            <button type="button" class="mini-button" :aria-label="`移除排除字符串 ${index + 1}`" @click="draft.excluded_branch_substrings.splice(index, 1)">移除</button>
+          </div>
+          <button type="button" class="mini-button" @click="draft.excluded_branch_substrings.push('')">＋ 添加排除字符串</button>
+        </template>
+      </div>
       <p class="review-error" v-if="error" role="alert">{{ error }}</p>
       <div class="top-actions"><button type="button" class="secondary-button" @click="editor?.close()">取消</button><button class="primary-button" :disabled="busy">保存项目</button></div>
     </form>
   </dialog>
 </template>
+
+<style scoped>
+.branch-exclusions { display: grid; gap: .5rem; }
+.branch-exclusions > button { justify-self: start; }
+.exclusion-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+</style>

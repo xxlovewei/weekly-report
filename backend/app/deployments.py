@@ -1,11 +1,7 @@
-import json
-import os
-import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Literal
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
-from urllib.request import Request, build_opener
+from urllib.error import URLError
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AwareDatetime, Field
@@ -14,9 +10,11 @@ from sqlalchemy.orm import Session, selectinload
 
 from .db import get_db
 from .deploy_models import DeploymentItem, DeploymentMemo, DeploymentMemoTarget, DeploymentPlan, DeploymentVersion
+from . import gitlab
+from .gitlab import SHA_PATTERN, gitlab_refs, gitlab_repository
 from .main import Input, active_session, admin, current_work_week, lock_task_changes, week_row
 from .models import BoardTaskDetail, Notification, Task, TaskPlan, Week
-from .reviews import NoRedirect, active_projects, get_active_project
+from .reviews import active_projects, get_active_project
 from .task_board import add_inbox_card, attach_detail, board_detail, delete_detail, progress_status, put_at_top, update_detail_status
 
 router = APIRouter(prefix="/api/deployments")
@@ -32,8 +30,6 @@ NETWORKS = {"internal": "内服网", "external": "外服网", "dedicated": "专�
 OPEN_STATES = ("draft", "ready")
 DEPLOYED_STATES = ("baseline", "succeeded")
 HISTORY_STATES = (*DEPLOYED_STATES, "failed")
-SHA_PATTERN = r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
-RefKind = Literal["branches", "tags"]
 VersionNumber = Annotated[str, Field(max_length=40, pattern=r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")]
 
 
@@ -127,62 +123,6 @@ def checked_sites(project, sites):
     return chosen
 
 
-def gitlab_repository(project):
-    base = project.gitlab_url
-    if not base or not project.gitlab_id:
-        raise HTTPException(422, "请在审查配置补齐项目的 GitLab 地址和项目 ID")
-    allowed = {value.strip().rstrip("/") for value in os.getenv("REVIEW_GITLAB_URLS", "").split(",")}
-    try:
-        tokens = json.loads(os.getenv("DEPLOYMENT_GITLAB_TOKENS") or "{}")
-        token = tokens.get(base) if isinstance(tokens, dict) and base in allowed else None
-    except ValueError:
-        token = None
-    if not isinstance(token, str) or not token.strip():
-        raise HTTPException(503, "管理员尚未配置此 GitLab 实例的发版只读凭据")
-    return f"{base}/api/v4/projects/{project.gitlab_id}/repository", token
-
-
-def read_gitlab_json(url, token):
-    with build_opener(NoRedirect()).open(Request(url, headers={"PRIVATE-TOKEN": token}), timeout=10) as response:
-        return json.load(response), response.headers.get("X-Next-Page")
-
-
-def gitlab_refs(project, kind: RefKind, *, name=None, search="", page=1):
-    label = "分支" if kind == "branches" else "标签"
-    repository, token = gitlab_repository(project)
-    size = 25
-    path = f"/{kind}"
-    if name is not None:
-        if name in {".", ".."}:
-            raise HTTPException(422, f"请选择当前项目的 GitLab {label}")
-        path += "/" + quote(name, safe="")
-    else:
-        path += "?" + urlencode({"search": search, "page": page, "per_page": size})
-    try:
-        data, next_page = read_gitlab_json(repository + path, token)
-        if name is not None:
-            if data["name"] != name:
-                raise ValueError("unexpected GitLab ref")
-            return ref_json(project, kind, data)
-        items = [ref_json(project, kind, item) for item in data]
-        return {"items": items, "has_more": bool(next_page) if next_page is not None else len(items) == size}
-    except HTTPError as error:
-        if error.code == 404 and name is not None:
-            raise HTTPException(422, f"GitLab {label}不存在或当前凭据无法访问，请重新选择") from error
-        raise HTTPException(502, "GitLab 请求失败，请检查发版凭据和项目访问权限") from error
-    except (URLError, TimeoutError, ValueError, TypeError, KeyError) as error:
-        raise HTTPException(502, f"GitLab {label}请求失败，请稍后重试") from error
-
-
-def ref_json(project, kind: RefKind, data):
-    name = data["name"]
-    sha = data["commit"]["id"]
-    if not isinstance(name, str) or not 0 < len(name) <= 1000 or not re.fullmatch(SHA_PATTERN, sha):
-        raise ValueError("invalid GitLab ref")
-    directory = "tree" if kind == "branches" else "tags"
-    return {"name": name, "url": f"{project.url}/-/{directory}/{quote(name, safe='')}", "sha": sha}
-
-
 def version_key(number):
     return tuple(int(part) for part in number.split("."))
 
@@ -235,7 +175,7 @@ def gitlab_commit_messages(project, sha, previous_sha):
     try:
         while True:
             query = urlencode({**params, "page": page})
-            commits, next_page = read_gitlab_json(f"{repository}/commits?{query}", token)
+            commits, next_page = gitlab.read_gitlab_json(f"{repository}/commits?{query}", token)
             if not isinstance(commits, list):
                 raise ValueError("invalid GitLab commit list")
             messages.extend(commit["message"].rstrip("\r\n") for commit in commits)

@@ -173,6 +173,7 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
   await page.route('**/api/**', route => {
     const request = route.request(), url = new URL(request.url()), pathname = url.pathname
     if (pathname.endsWith('/auth/me')) return route.fulfill({ json: { user: { id: 42, display_name: '管理员', roles: ['admin'] }, csrf_token: 'test' } })
+    if (pathname.endsWith('/work-context')) return route.fulfill({ json: { members: [{ id: 42, name: '管理员', is_active: true }] } })
     if (pathname.endsWith('/deployments/overview')) return route.fulfill({ json: {
       projects: [], history_projects: [], sites: { beijing: '北京局' }, networks: { internal: '内服网' }, targets: [],
     } })

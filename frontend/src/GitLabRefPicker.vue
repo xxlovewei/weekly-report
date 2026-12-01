@@ -3,9 +3,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } fro
 import { api } from './api'
 
 type GitLabRef = { name: string; sha: string }
-const props = defineProps<{ projectId: number; kind: 'branches' | 'tags'; disabled?: boolean }>()
-const selected = defineModel<GitLabRef | null>({ required: true })
-const label = computed(() => props.kind === 'branches' ? 'GitLab 分支' : 'GitLab 标签')
+type RefPage = { items: GitLabRef[]; has_more: boolean }
+type ReviewRepository = { url: string; gitlab_url: string | null; gitlab_id: number | null }
+const props = defineProps<{ projectId?: number; kind: 'branches' | 'tags'; disabled?: boolean; reviewProject?: ReviewRepository }>()
+const selected = defineModel<GitLabRef | null>({ default: null })
+const branches = defineModel<string[]>('branches', { default: () => [] })
+const label = computed(() => props.reviewProject ? '审查的分支名' : props.kind === 'branches' ? 'GitLab 分支' : 'GitLab 标签')
 const input = ref<HTMLInputElement | null>(null)
 const root = ref<HTMLElement | null>(null)
 const menu = ref<HTMLElement | null>(null)
@@ -29,9 +32,9 @@ async function fetchOptions(page: number) {
   loading.value = true
   error.value = ''
   try {
-    const result = await api<{ items: GitLabRef[]; has_more: boolean }>(
-      `/deployments/projects/${props.projectId}/${props.kind}?${params}`,
-    )
+    const result = props.reviewProject
+      ? await api<RefPage>('/reviews/gitlab/branches', 'POST', { ...props.reviewProject, search: query, page })
+      : await api<RefPage>(`/deployments/projects/${props.projectId}/${props.kind}?${params}`)
     // 连续筛选或关闭弹窗后，忽略较早请求的结果。
     if (request !== requestId) return
     const seen = new Set(page > 1 ? options.value.map(option => option.name) : [])
@@ -104,6 +107,12 @@ function onInput(event: Event) {
 }
 
 function selectOption(option: GitLabRef) {
+  if (props.reviewProject) {
+    // 多选时保持列表展开，继续勾选或取消当前项目的分支。
+    branches.value = branches.value.includes(option.name)
+      ? branches.value.filter(name => name !== option.name) : [...branches.value, option.name]
+    return
+  }
   selected.value = option
   text.value = option.name
   // 选中选项不会触发原生 input 事件，主动清除上次提交留下的校验文案。
@@ -167,22 +176,32 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="gitlab-ref-picker" @focusout="onFocusOut">
-    <label :for="inputId">{{ label }}（选填）</label>
+    <label :for="inputId">{{ label }}{{ reviewProject ? '' : '（选填）' }}</label>
     <div class="gitlab-ref-input">
       <input :id="inputId" ref="input" :value="text" :disabled="disabled"
         role="combobox" type="text" maxlength="1000" autocomplete="off" :aria-expanded="open" aria-autocomplete="list"
         :aria-controls="listId" :aria-activedescendant="open && active >= 0 ? `${listId}-${active}` : undefined"
-        :placeholder="`选择或搜索${label}`"
+        :aria-describedby="reviewProject ? `${inputId}-hint` : undefined"
+        :placeholder="reviewProject ? '选择或搜索分支（可多选）' : `选择或搜索${label}`"
         @focus="openList" @click="openList" @input="onInput" @keydown="onKeydown" />
       <button v-if="text" type="button" class="gitlab-ref-clear" :disabled="disabled"
-        :aria-label="`清空${label}`" @pointerdown.prevent @click="clear">×</button>
+        :aria-label="reviewProject ? '清空分支搜索' : `清空${label}`" @pointerdown.prevent @click="clear">×</button>
     </div>
+    <template v-if="reviewProject">
+      <div v-if="branches.length" class="selected-branches" aria-label="已选分支">
+        <button v-for="name in branches" :key="name" type="button" class="mini-button" :disabled="disabled"
+          :aria-label="`移除分支 ${name}`" @click="branches = branches.filter(item => item !== name)">{{ name }} ×</button>
+      </div>
+      <small :id="`${inputId}-hint`">留空表示所有分支。启用排除规则后，命中的分支会跳过。</small>
+    </template>
     <div ref="menu" popover="manual" class="gitlab-ref-menu">
-      <ul :id="listId" role="listbox" :aria-label="label" :aria-busy="loading">
+      <ul :id="listId" role="listbox" :aria-label="label" :aria-busy="loading" :aria-multiselectable="reviewProject ? true : undefined">
         <li v-for="(option, index) in options" :id="`${listId}-${index}`" :key="option.name"
-          role="option" :aria-selected="selected?.name === option.name" :class="{ highlighted: active === index }"
+          role="option" :aria-selected="reviewProject ? branches.includes(option.name) : selected?.name === option.name"
+          :class="{ highlighted: active === index }"
           @pointerdown.prevent @click="selectOption(option)">
-          <span>{{ option.name }}</span><small>{{ option.sha.slice(0, 8) }}</small>
+          <span>{{ option.name }}</span><span v-if="reviewProject" aria-hidden="true">{{ branches.includes(option.name) ? '✓' : '' }}</span>
+          <small v-else>{{ option.sha.slice(0, 8) }}</small>
         </li>
       </ul>
       <p v-if="error" class="review-error" role="alert">{{ error }}</p>
@@ -198,6 +217,8 @@ onBeforeUnmount(() => {
 .gitlab-ref-picker { min-width: 0; display: grid; gap: .35rem; }
 .gitlab-ref-picker label { display: block; }
 .gitlab-ref-input { position: relative; }
+.selected-branches { display: flex; flex-wrap: wrap; gap: .4rem; }
+.selected-branches button { white-space: normal; overflow-wrap: anywhere; }
 .gitlab-ref-input input { padding-right: 2.5rem; }
 .gitlab-ref-clear { position: absolute; right: .25rem; top: 50%; transform: translateY(-50%); border: 0; background: none; width: 2rem; height: 2rem; font-size: 1.25rem; }
 .gitlab-ref-menu { position: fixed; inset: auto; margin: 0; padding: 0; overflow: auto; border: 2px solid currentColor; background: Canvas; box-shadow: 0 .4rem 1rem #17213130; }

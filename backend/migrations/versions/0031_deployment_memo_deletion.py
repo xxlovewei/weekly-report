@@ -9,7 +9,8 @@ depends_on = None
 
 
 def upgrade():
-    op.add_column("deployment_memos", sa.Column("deleted_at", sa.DateTime(timezone=True)))
+    # 首次安装时 0025 已按当前模型建表。
+    op.add_column("deployment_memos", sa.Column("deleted_at", sa.DateTime(timezone=True)), if_not_exists=True)
 
 
 def downgrade():

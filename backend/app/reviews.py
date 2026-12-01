@@ -2,10 +2,10 @@ import json
 import os
 import secrets
 from datetime import date, datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.error import URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import ConfigDict, Field, field_validator
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from .credential_crypto import EncryptedCredentials, decrypt_credentials
 from .db import get_db
+from .gitlab import NoRedirect, gitlab_refs
 from .main import BUG_TASK_TYPE, Input, STATUSES, active_session, admin, current_work_week, lock_task_changes, week_row
 from .models import BoardTask, Notification, ReviewIssue, ReviewProject, ReviewRun, Task, User, Week
 from .task_board import add_inbox_card, attach_detail, put_at_top, state_for_status, sync_card_from_detail
@@ -24,17 +25,10 @@ SHANGHAI = timezone(timedelta(hours=8))
 SEVERITIES = ("严重", "高危", "中危", "低危", "提示")
 
 
-class ProjectInput(Input):
-    name: str = Field(min_length=1, max_length=250)
-    alias: str = Field(default="", max_length=250)
+class ProjectLocation(Input):
     url: str = Field(min_length=1, max_length=1000)
-    visibility: Literal["private", "internal", "public"] = "private"
-    owner: str = Field(default="", max_length=250)
     gitlab_url: str | None = Field(default=None, max_length=1000)
     gitlab_id: int | None = Field(default=None, gt=0)
-    skip_slash_branches: bool = True
-    deployment_level: Literal["national", "regional"] | None = None
-    deployment_network: Literal["internal", "external", "dedicated"] | None = None
 
     @field_validator("url", "gitlab_url")
     @classmethod
@@ -49,6 +43,30 @@ class ProjectInput(Input):
         if not valid or url.username is not None or url.query or url.fragment or any(c.isspace() for c in value) or "\\" in value:
             raise ValueError("请输入不含登录信息的 HTTP 或 HTTPS 地址")
         return value.rstrip("/")
+
+
+class ProjectInput(ProjectLocation):
+    name: str = Field(min_length=1, max_length=250)
+    alias: str = Field(default="", max_length=250)
+    visibility: Literal["private", "internal", "public"] = "private"
+    owner: str = Field(default="", max_length=250)
+    branch_exclusions_enabled: bool = True
+    excluded_branch_substrings: list[Annotated[str, Field(max_length=1000)]] = Field(default_factory=lambda: ["/"])
+    review_branches: list[Annotated[str, Field(max_length=1000)]] = Field(default_factory=list)
+    skip_slash_branches: bool | None = Field(default=None, exclude=True)
+    deployment_level: Literal["national", "regional"] | None = None
+    deployment_network: Literal["internal", "external", "dedicated"] | None = None
+
+    @field_validator("excluded_branch_substrings", "review_branches")
+    @classmethod
+    def clean_branch_list(cls, values):
+        # 空文本框不产生匹配所有分支的空串，重复项按首次出现的位置保存。
+        return list(dict.fromkeys(value for value in values if value))
+
+
+class BranchQuery(ProjectLocation):
+    search: str = Field(default="", max_length=1000)
+    page: int = Field(default=1, ge=1)
 
 
 class ProjectSelection(Input):
@@ -70,9 +88,10 @@ class GitLabConnection(Input):
     page: int = Field(default=1, ge=1)
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
+@router.post("/gitlab/branches")
+def project_branches(data: BranchQuery, _=Depends(admin)):
+    # 使用表单当前指向的项目，手动新增时也可以在首次保存前选择分支。
+    return gitlab_refs(data, "branches", search=data.search, page=data.page, use_project_url=True)
 
 
 @router.post("/gitlab/projects")
@@ -100,9 +119,11 @@ def gitlab_projects(encrypted: EncryptedCredentials, _=Depends(admin)):
 
 
 def project_json(row):
-    fields = ("id", "name", "alias", "url", "visibility", "owner", "gitlab_url", "gitlab_id", "skip_slash_branches", "is_common",
+    fields = ("id", "name", "alias", "url", "visibility", "owner", "gitlab_url", "gitlab_id", "is_common",
+              "branch_exclusions_enabled", "excluded_branch_substrings", "review_branches",
               "deployment_level", "deployment_network")
-    return {field: getattr(row, field) for field in fields}
+    return {**{field: getattr(row, field) for field in fields},
+            "skip_slash_branches": row.branch_exclusions_enabled and "/" in row.excluded_branch_substrings}
 
 
 def get_active_project(db, project_id):
@@ -110,6 +131,28 @@ def get_active_project(db, project_id):
     if not row or not row.active:
         raise HTTPException(404, "审查项目不存在")
     return row
+
+
+def validate_review_branches(data, current=None):
+    missing = set(data.review_branches)
+    if current and (current.url, current.gitlab_url, current.gitlab_id) == (data.url, data.gitlab_url, data.gitlab_id):
+        missing.difference_update(current.review_branches)
+    # 只核对新选入的分支。删除已失效的分支、编辑其他设置不依赖 GitLab 在线。
+    if len(missing) == 1:
+        gitlab_refs(data, "branches", name=missing.pop(), use_project_url=True)
+        return
+    page = 1
+    seen = set()
+    while missing:
+        result = gitlab_refs(data, "branches", page=page, use_project_url=True)
+        names = {item["name"] for item in result["items"]}
+        missing -= names
+        if not result["has_more"] or not names - seen:
+            break
+        seen.update(names)
+        page += 1
+    if missing:
+        raise HTTPException(422, "当前项目找不到所选分支，请重新选择：" + "、".join(sorted(missing)))
 
 
 def save_project(db, data, project_id=None):
@@ -129,8 +172,18 @@ def save_project(db, data, project_id=None):
     fields = data.model_dump()
     if row is not None:
         # 配置表单省略旧字段时保留原值，仍接受旧客户端显式提交的字段。
-        for field in {"visibility", "owner", "deployment_level", "deployment_network"} - data.model_fields_set:
+        for field in {"visibility", "owner", "deployment_level", "deployment_network",
+                      "branch_exclusions_enabled", "excluded_branch_substrings", "review_branches"} - data.model_fields_set:
             del fields[field]
+    if data.skip_slash_branches is not None and {"branch_exclusions_enabled", "excluded_branch_substrings"}.isdisjoint(data.model_fields_set):
+        # 旧客户端只能切换 /，往返保存时保留其他排除项及所选分支。
+        if row is None or row.excluded_branch_substrings == ["/"]:
+            fields["branch_exclusions_enabled"] = data.skip_slash_branches
+        elif data.skip_slash_branches != (row.branch_exclusions_enabled and "/" in row.excluded_branch_substrings):
+            active_terms = row.excluded_branch_substrings if row.branch_exclusions_enabled else []
+            terms = [term for term in active_terms if term != "/"]
+            fields["excluded_branch_substrings"] = terms + (["/"] if data.skip_slash_branches else [])
+            fields["branch_exclusions_enabled"] = bool(fields["excluded_branch_substrings"])
     row = row or ReviewProject()
     for field, value in fields.items():
         setattr(row, field, value)
@@ -160,6 +213,8 @@ def list_projects(_=Depends(admin), db: Session = Depends(get_db)):
 
 @router.put("/projects")
 def select_projects(data: ProjectSelection, _=Depends(admin), db: Session = Depends(get_db)):
+    for project in data.projects:
+        validate_review_branches(project)
     lock_task_changes(db)
     if data.removed_ids:
         for row in db.scalars(select(ReviewProject).where(ReviewProject.id.in_(data.removed_ids))):
@@ -172,6 +227,7 @@ def select_projects(data: ProjectSelection, _=Depends(admin), db: Session = Depe
 
 @router.post("/projects", status_code=201)
 def add_project(data: ProjectInput, _=Depends(admin), db: Session = Depends(get_db)):
+    validate_review_branches(data)
     lock_task_changes(db)
     row = save_project(db, data)
     db.commit()
@@ -180,6 +236,7 @@ def add_project(data: ProjectInput, _=Depends(admin), db: Session = Depends(get_
 
 @router.put("/projects/{project_id}")
 def edit_project(project_id: int, data: ProjectInput, _=Depends(admin), db: Session = Depends(get_db)):
+    validate_review_branches(data, get_active_project(db, project_id))
     lock_task_changes(db)
     row = save_project(db, data, project_id)
     db.commit()

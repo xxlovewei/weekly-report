@@ -190,7 +190,10 @@ class ReviewProject(Base):
     owner: Mapped[str] = mapped_column(String(250))
     gitlab_url: Mapped[str | None] = mapped_column(String(1000))
     gitlab_id: Mapped[int | None] = mapped_column(Integer)
-    skip_slash_branches: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 排除开关独立保存，临时关闭过滤后仍可恢复原有的字符串。
+    branch_exclusions_enabled: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    excluded_branch_substrings: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{/}")
+    review_branches: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
     is_common: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # 停用配置后保留日报引用，重新添加同一项目时复用原 ID。
     active: Mapped[bool] = mapped_column(Boolean, default=True)

@@ -1,8 +1,34 @@
 import unittest
 from collections import defaultdict
 from datetime import date
+from unittest.mock import patch
 
-from scripts.zhoubao_daily_review import finding
+from scripts.zhoubao_daily_review import branch_commits, finding
+
+
+class BranchScopeTests(unittest.TestCase):
+    def test_only_eligible_refs_contribute_to_each_sha(self):
+        branches = ["main", "Main", "main-old", "release/1", "old.tmp", "tmp", "Xtmp", "其他"]
+        prefix = "refs/remotes/review/"
+        cases = [
+            ({"skip_slash_branches": True}, [b for b in branches if "/" not in b]),
+            ({"skip_slash_branches": False}, branches),
+            ({"branch_exclusions_enabled": True, "excluded_branch_substrings": ["/", ".tmp"],
+              "review_branches": ["main", "old.tmp", "release/1", "其他"]}, ["main", "其他"]),
+            ({"branch_exclusions_enabled": False, "excluded_branch_substrings": ["/"],
+              "review_branches": ["main", "release/1"]}, ["main", "release/1"]),
+            ({"branch_exclusions_enabled": True, "excluded_branch_substrings": ["tmp"], "review_branches": []},
+             ["main", "Main", "main-old", "release/1", "其他"]),
+            ({"branch_exclusions_enabled": True, "excluded_branch_substrings": [], "review_branches": []}, branches),
+            ({"branch_exclusions_enabled": False, "review_branches": ["deleted-branch"]}, []),
+        ]
+        for project, expected in cases:
+            with self.subTest(project=project), patch("scripts.zhoubao_daily_review.process") as git:
+                git.side_effect = lambda args, *_: ("\n".join(prefix + b for b in branches)
+                                                    if args[1] == "for-each-ref" else "shared-sha")
+                commits = branch_commits(None, {}, date(2026, 12, 1), project)
+                self.assertEqual(dict(commits), {"shared-sha": expected} if expected else {})
+                self.assertEqual([call.args[0][-2] for call in git.call_args_list[1:]], [prefix + b for b in expected])
 
 
 class ReviewFindingTests(unittest.TestCase):

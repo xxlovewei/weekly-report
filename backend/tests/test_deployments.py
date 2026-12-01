@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import pytest
 
 from tests.test_api import clean_db, client
-from app import deployments
+from app import deployments, gitlab
 
 ROOT = "/api/deployments"
 
@@ -106,7 +106,7 @@ def test_commit_messages_require_recent_confirmation_and_compare_released_versio
 
     monkeypatch.setenv("REVIEW_GITLAB_URLS", base)
     monkeypatch.setenv("DEPLOYMENT_GITLAB_TOKENS", json.dumps({base: "test-only"}))
-    monkeypatch.setattr(deployments, "read_gitlab_json", gitlab_response)
+    monkeypatch.setattr(gitlab, "read_gitlab_json", gitlab_response)
     operator = client("admin")
     project_id = operator.post("/api/reviews/projects", json={
         "name": "提交记录项目", "url": f"{base}/team/app", "gitlab_url": base, "gitlab_id": 42,
@@ -435,7 +435,7 @@ def test_gitlab_refs_are_queried_validated_and_saved(monkeypatch):
     base = "https://gitlab.example.com"
     monkeypatch.setenv("REVIEW_GITLAB_URLS", base)
     monkeypatch.setenv("DEPLOYMENT_GITLAB_TOKENS", json.dumps({base: "test-only"}))
-    monkeypatch.setattr(deployments, "build_opener", lambda *args: SimpleNamespace(open=open_request))
+    monkeypatch.setattr(gitlab, "build_opener", lambda *args: SimpleNamespace(open=open_request))
     operator = client("admin")
     project = operator.post("/api/reviews/projects", json={
         "name": "带标签的项目", "url": f"{base}/team/app", "gitlab_url": base, "gitlab_id": 15,

@@ -16,7 +16,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SHANGHAI = timezone(timedelta(hours=8))
@@ -78,7 +78,8 @@ def sync_repo(project, repo, base, token, env, timeout):
     url = project["url"]
     if project.get("gitlab_url") not in (None, base) or not safe_remote(url, base):
         raise ValueError("项目地址与本机配置的 GitLab 实例不一致")
-    identifier = project.get("gitlab_id") or quote(urlsplit(url).path.removeprefix(urlsplit(base).path).strip("/").removesuffix(".git"), safe="")
+    project_path = unquote(urlsplit(url).path.removeprefix(urlsplit(base).path).strip("/")).removesuffix(".git")
+    identifier = project.get("gitlab_id") or quote(project_path, safe="")
     metadata = read_json(f"{base}/api/v4/projects/{identifier}", {"PRIVATE-TOKEN": token})
     remote = metadata["http_url_to_repo"]
     if not safe_remote(remote, base):
@@ -94,15 +95,20 @@ def sync_repo(project, repo, base, token, env, timeout):
              "+refs/heads/*:refs/remotes/review/*"], repo, fetch_env, timeout)
 
 
-def branch_commits(repo, env, day, skip_slash_branches):
+def branch_commits(repo, env, day, project):
     start = datetime.combine(day, clock_time.min, SHANGHAI)
     end = start + timedelta(days=1) - timedelta(seconds=1)
     prefix = "refs/remotes/review/"
     refs = process(["git", "for-each-ref", "--format=%(refname)", prefix], repo, env, 60).splitlines()
+    selected = set(project.get("review_branches", []))
+    # 分开发布任务与周报服务时，旧接口仍使用原来的斜杠开关。
+    exclusions_enabled = project.get("branch_exclusions_enabled", project.get("skip_slash_branches", True))
+    excluded = [term for term in project.get("excluded_branch_substrings", ["/"]) if term] if exclusions_enabled else []
     result = defaultdict(list)
     for ref in refs:
         branch = ref.removeprefix(prefix)
-        if skip_slash_branches and "/" in branch:
+        # 入选分支精确匹配，排除项按字面包含匹配；两种规则都通过才统计提交。
+        if (selected and branch not in selected) or any(term in branch for term in excluded):
             continue
         args = ["git", "log", "--format=%H", f"--since-as-filter={start.isoformat()}", f"--until={end.isoformat()}", ref, "--"]
         for sha in process(args, repo, env, 60).splitlines():
@@ -224,7 +230,7 @@ def collect(projects, day, report_day, cache, base, token, ocr, env, known, revi
         repo = cache / f"project-{project_id}"
         try:
             sync_repo(project, repo, base, token, env, min(480, deadline - time.monotonic()))
-            commits = branch_commits(repo, env, day, project["skip_slash_branches"])
+            commits = branch_commits(repo, env, day, project)
         except ValueError as error:
             summary["error"] = str(error)
             continue

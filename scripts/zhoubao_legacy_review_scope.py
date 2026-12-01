@@ -24,7 +24,7 @@ def configured_fetch(day, report_date, output, projects, base, token, cache):
         path = unquote(project["url"].removeprefix(base + "/").removesuffix(".git"))
         if not re.fullmatch(r"[\w.-]+(?:/[\w.-]+)+", path) or any(part in (".", "..") for part in path.split("/")):
             raise ValueError("审查项目路径无效")
-        for sha, branches in branch_commits(repo, env, day, project["skip_slash_branches"]).items():
+        for sha, branches in branch_commits(repo, env, day, project).items():
             author, title, message = process(["git", "show", "-s", "--format=%an%x00%s%x00%B", sha], repo, env, 30).split("\0", 2)
             diff = process(["git", "show", "--format=", "--first-parent", "--no-ext-diff", "--no-textconv", sha], repo, env, 60)
             records.append({"project": path, "project_url": project["url"], "branch": branches[0],
