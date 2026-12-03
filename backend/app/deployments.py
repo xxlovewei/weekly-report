@@ -112,7 +112,7 @@ class SuccessInput(RevisionInput):
 
 class ResultInput(RevisionInput):
     result: Literal["succeeded", "failed"]
-    actual_at: AwareDatetime
+    actual_at: AwareDatetime | None = None
 
 
 def available_sites(project):
@@ -703,7 +703,9 @@ def confirm_success(plan_id: int, data: SuccessInput, actor=Depends(admin), db: 
 
 @router.post("/plans/{plan_id}/result")
 def confirm_result(plan_id: int, data: ResultInput, actor=Depends(admin), db: Session = Depends(get_db)):
-    return record_result(db, plan_id, data.revision, data.result, data.actual_at, actor)
+    # 未填写实际日期时，按北京时间当天记录。
+    actual_at = data.actual_at or datetime.combine(datetime.now(SHANGHAI).date(), time.min, SHANGHAI)
+    return record_result(db, plan_id, data.revision, data.result, actual_at, actor)
 
 
 def record_result(db, plan_id, revision, result, actual_at, actor):
@@ -712,9 +714,7 @@ def record_result(db, plan_id, revision, result, actual_at, actor):
     if plan.status == result:
         return plan_json(plan, details=True, actor=actor)
     plan = editable_plan(db, plan_id, revision)
-    prior = check_current_target(db, plan)
-    if actual_at > datetime.now(timezone.utc) or (prior and prior.deployed_at and actual_at < prior.deployed_at):
-        raise HTTPException(422, "实际发版或回滚时间应介于上次实际发版和当前时间之间")
+    check_current_target(db, plan)
     if not checklist_complete(plan):
         raise HTTPException(409, "请先确认清单并完成所有保留项")
     if not plan.items:

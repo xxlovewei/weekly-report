@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -293,6 +293,29 @@ def test_release_result_requires_completed_checklist_and_failure_keeps_current_v
     retry, = create_plan(operator, project, target, "beijing")
     assert retry["from_version"]["id"] == baseline
     assert operator.post(f"{ROOT}/plans/{retry['id']}/cancel", json={"revision": retry["revision"]}).status_code == 200
+
+
+@pytest.mark.parametrize("actual_at", ["2026-01-01T00:00:00+08:00", "2099-01-01T00:00:00+08:00", None])
+def test_release_result_accepts_any_date_and_defaults_to_today(gitlab_main, actual_at):
+    operator = client("admin")
+    project = project_for(operator)
+    baseline, target = [version_for(operator, project, number) for number in ("1.0.0", "1.1.0")]
+    assert operator.post(f"{ROOT}/baselines", json={
+        "project_id": project, "version_id": baseline, "sites": ["beijing"],
+        "deployed_at": "2026-01-01T13:00:00+08:00",
+    }).status_code == 201
+    plan, = create_plan(operator, project, target, "beijing")
+    today = datetime.now(deployments.SHANGHAI).date()
+    result = operator.post(f"{ROOT}/plans/{plan['id']}/result", json={
+        "revision": plan["revision"], "result": "succeeded", "actual_at": actual_at,
+    })
+    assert result.status_code == 200, result.text
+    saved = datetime.fromisoformat(result.json()["deployed_at"]).astimezone(deployments.SHANGHAI)
+    if actual_at:
+        assert saved == datetime.fromisoformat(actual_at)
+    else:
+        assert saved.date() in {today, datetime.now(deployments.SHANGHAI).date()}
+        assert saved.time() == time.min
     assert operator.get(f"{ROOT}/plans").json() == []
 
 

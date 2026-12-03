@@ -105,15 +105,12 @@ const editable = computed(() => !!detail.value && isEditable(detail.value))
 const kept = computed(() => detail.value?.items.filter(item => !removedIds.value.includes(item.id)) || [])
 const checklistChanged = computed(() => detail.value?.items.some(item => item.removed !== removedIds.value.includes(item.id)))
 const formTitle = computed(() => mode.value === 'plan' ? '新增发版计划' : mode.value === 'baseline' ? '补录部署基线' : editingMemo.value ? '编辑备忘' : '新增备忘')
-const timeFormat = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit',
-  day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const dateFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 
-function dateText(value: string | null) { return value ? timeFormat.format(new Date(value)) : '未知' }
-function dateInput(value: string | null) {
-  const date = value ? new Date(value) : new Date()
-  return new Date(date.getTime() + 8 * 3600000).toISOString().slice(0, 16)
-}
-function datePayload(value: string) { return value ? `${value}:00+08:00` : null }
+function dateText(value: string | null) { return value ? dateInput(value) : '未知' }
+function dateInput(value: string | null) { return dateFormat.format(value ? new Date(value) : new Date()) }
+// 日期按北京时间保存为日初，沿用现有接口的带时区时间格式。
+function datePayload(value: string) { return value ? `${value}T00:00:00+08:00` : null }
 function projectName(id: number) { return projects.value.find(row => row.id === id)?.name || `项目 #${id}` }
 function siteName(site: string) { return overview.value.sites[site] || site }
 function networkName(network: string | null) { return network ? overview.value.networks[network] || network : '待配置' }
@@ -310,7 +307,7 @@ function saveOperation() {
         || version.sha !== plan.version.sha || version.tag !== plan.version.tag || version.tag_sha !== plan.version.tag_sha
       await api(`${path}/schedule`, 'PATCH', { revision: plan.revision, scheduled_at: datePayload(schedule.value), upgrade_content: detailContent.value,
         ...(changed ? { version } : {}) })
-    } else if (outcome.value && actual.value) {
+    } else if (outcome.value) {
       try { await api(`${path}/result`, 'POST', { revision: plan.revision, result: outcome.value, actual_at: datePayload(actual.value) }) }
       catch (cause) { await loadTab(); throw cause }
     } else return
@@ -528,7 +525,7 @@ async function saveForm() {
       <div class="release-table" tabindex="0" aria-label="发版计划">
         <table>
           <thead><tr><th scope="col">项目</th><th scope="col">部署位置</th><th scope="col">目标版本</th><th scope="col">GitLab 分支</th><th scope="col">GitLab 标签</th>
-            <th scope="col">计划 / 实际时间</th><th scope="col">升级内容</th><th scope="col">发版状态</th><th scope="col">操作</th></tr></thead>
+            <th scope="col">计划 / 实际日期</th><th scope="col">升级内容</th><th scope="col">发版状态</th><th scope="col">操作</th></tr></thead>
           <tbody>
             <tr v-for="row in planList.items" :key="row.id">
               <th scope="row">{{ row.project_name }}</th>
@@ -642,8 +639,8 @@ async function saveForm() {
         <div class="release-form-row">
           <label v-if="newVersion">版本号<input v-model.trim="number" type="text" placeholder="x.x.x" pattern="(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)" required maxlength="40" :disabled="busy" /></label>
           <label v-else>版本号<select v-model="versionId" required :disabled="busy"><option :value="null" disabled>请选择版本</option><option v-for="item in versions" :key="item.id" :value="item.id">{{ [item.number, item.branch, item.tag].filter(Boolean).join(' · ') }}</option></select></label>
-          <label>{{ mode === 'plan' ? '计划时间（北京时间）' : '实际上线时间（北京时间，选填）' }}
-            <input v-model="timestamp" type="datetime-local" :required="mode === 'plan'" />
+          <label>{{ mode === 'plan' ? '计划日期（北京时间）' : '实际上线日期（北京时间，选填）' }}
+            <input v-model="timestamp" type="date" :required="mode === 'plan'" />
           </label>
         </div>
         <div v-if="newVersion && projectId" class="release-form-row">
@@ -722,7 +719,7 @@ async function saveForm() {
       <template v-if="operation === 'edit'">
         <div class="release-form-row">
           <label v-if="actionPlan.status === 'draft'">版本号<input v-model.trim="editNumber" type="text" pattern="(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)" maxlength="40" required /></label>
-          <label>计划时间（北京时间）<input v-model="schedule" type="datetime-local" required /></label>
+          <label>计划日期（北京时间）<input v-model="schedule" type="date" required /></label>
         </div>
         <div class="release-form-row">
           <GitLabRefPicker ref="editBranchPicker" v-model="editBranch" :project-id="actionPlan.project_id" kind="branches" :disabled="busy" />
@@ -736,7 +733,8 @@ async function saveForm() {
           <label><input v-model="outcome" type="radio" name="release-outcome" value="succeeded" required />发版成功</label>
           <label><input v-model="outcome" type="radio" name="release-outcome" value="failed" required />发版失败</label>
         </fieldset>
-        <label>{{ outcome === 'failed' ? '实际回滚时间（北京时间）' : '实际发版时间（北京时间）' }}<input v-model="actual" type="datetime-local" required /></label>
+        <label>{{ outcome === 'failed' ? '实际回滚日期（北京时间）' : '实际发版日期（北京时间）' }}<input v-model="actual" type="date" /></label>
+        <small>留空时按北京时间当天保存。</small>
       </template>
       <p v-if="error" class="review-error" role="alert">{{ error }}</p>
       <div class="top-actions"><button class="primary-button" :disabled="busy || (operation === 'result' && !outcome)">保存</button></div>

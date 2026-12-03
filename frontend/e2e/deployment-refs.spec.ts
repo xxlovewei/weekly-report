@@ -181,14 +181,15 @@ test('路局发版计划显示当前版本并可省略 GitLab 引用，升级内
   await expect(rooms.getByText('9.0.0', { exact: true })).toHaveCount(0)
   await rooms.getByRole('checkbox', { name: /路局 1 1\.0\.0/ }).check()
   const version = dialog.getByLabel('版本号', { exact: true })
-  const time = dialog.getByLabel('计划时间（北京时间）', { exact: true })
+  const plannedDate = dialog.getByLabel('计划日期（北京时间）', { exact: true })
   await version.fill('1.1.0')
-  expect((await version.boundingBox())?.y).toBe((await time.boundingBox())?.y)
+  expect((await version.boundingBox())?.y).toBe((await plannedDate.boundingBox())?.y)
+  await plannedDate.fill('2026-12-03')
   await dialog.getByLabel('升级内容').fill(content)
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
   await expect(dialog).toBeHidden()
   expect(saved[0]).toMatchObject({ number: '1.1.0', branch: null, tag: null })
-  expect(saved[1]).toMatchObject({ version_id: 2, sites: ['site-0'], upgrade_content: content })
+  expect(saved[1]).toMatchObject({ version_id: 2, sites: ['site-0'], scheduled_at: '2026-12-03T00:00:00+08:00', upgrade_content: content })
 })
 
 test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果', async ({ page }) => {
@@ -214,7 +215,7 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
     ) })
     if (pathname.endsWith('/plans/5/schedule')) {
       expect(request.postDataJSON()).toEqual({
-        revision: 0, scheduled_at: '2026-11-26T14:00:00+08:00', upgrade_content: '新的上线说明',
+        revision: 0, scheduled_at: '2026-11-26T00:00:00+08:00', upgrade_content: '新的上线说明',
         version: { number: '2.0.0', branch: 'main', sha: 'a'.repeat(40), tag: null, tag_sha: null },
       })
       plan.upgrade_content = request.postDataJSON().upgrade_content
@@ -223,8 +224,8 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
     if (pathname.endsWith('/plans/5/items/1')) plan.can_confirm = item.done = request.postDataJSON().done
     if (pathname.endsWith('/plans/5/checklist/refresh')) refreshes++
     if (pathname.endsWith('/plans/5/result')) {
-      expect(request.postDataJSON()).toEqual({ revision: 0, result: 'failed', actual_at: '2026-11-26T15:00:00+08:00' })
-      plan.status = 'failed'; plan.rolled_back_at = request.postDataJSON().actual_at
+      expect(request.postDataJSON()).toEqual({ revision: 0, result: 'failed', actual_at: null })
+      plan.status = 'failed'; plan.rolled_back_at = `${todayShanghai()}T00:00:00+08:00`
     }
     if (pathname.includes('/plans/5')) return route.fulfill({ json: { ...plan, items: [item] } })
     if (pathname.endsWith('/notifications/unread')) return route.fulfill({ json: { count: 0 } })
@@ -247,6 +248,7 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
   await row.getByRole('button', { name: '修改' }).click()
   const edit = page.getByRole('dialog', { name: '修改发版计划' })
   await expect(edit.getByLabel('版本号', { exact: true })).toHaveCount(0)
+  await expect(edit.getByLabel('计划日期（北京时间）')).toHaveValue('2026-11-26')
   await expect(edit.getByRole('combobox', { name: 'GitLab 标签（选填）' })).toBeVisible()
   await edit.getByRole('combobox', { name: 'GitLab 分支（选填）' }).click()
   await edit.getByRole('option', { name: /main/ }).click()
@@ -276,7 +278,7 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
   await expect(card.getByRole('img', { name: '已完成', exact: true })).toBeVisible()
   await checklist.getByRole('button', { name: '刷新', exact: true }).click()
   await expect.poll(() => refreshes).toBe(1)
-  await expect(checklist.getByLabel('实际发版时间', { exact: false })).toHaveCount(0)
+  await expect(checklist.getByLabel('实际发版日期', { exact: false })).toHaveCount(0)
   await checklist.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(page).toHaveURL(/\/deployments\/plans$/)
 
@@ -284,7 +286,7 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
   const confirmation = page.getByRole('dialog', { name: '确认发版' })
   await expect(confirmation.getByRole('radio', { name: '发版成功' })).toBeVisible()
   await confirmation.getByRole('radio', { name: '发版失败' }).check()
-  await confirmation.getByLabel('实际回滚时间（北京时间）').fill('2026-11-26T15:00')
+  await confirmation.getByLabel('实际回滚日期（北京时间）').fill('')
   await confirmation.getByRole('button', { name: '保存', exact: true }).click()
   await expect(confirmation).toBeHidden()
   await page.getByRole('checkbox', { name: '发版历史' }).check()
