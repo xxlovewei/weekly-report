@@ -2,7 +2,7 @@
 
 Vue 3 + FastAPI + PostgreSQL 的小型周报系统。前端和 API 通过同一入口提供服务；周一为每周第一天。个人可编辑自己的任务与任务类型，所有登录用户可查看普通用户周报，并共同维护会议记录。
 
-当前版本为 `v3.1.0`。
+当前版本为 `v3.1.1`。
 
 ## 本地 Docker Desktop 启动
 
@@ -89,6 +89,8 @@ hermes cron create "30 8 * * *" --name daily-open-code-review-zhoubao --script z
 
 脚本使用上海时区前一自然日的提交时间，每次采集从任务接口读取各项目的所选分支和排除项，再按项目和 SHA 去重。待写入的日报暂存在本机 `REVIEW_WORK_DIR`（默认用户目录的 `zhoubao-review`），失败后下次优先重投。需要重新审查时，可为脚本传入 `--report-date YYYY-MM-DD --rebuild`。正面评价依据实际增加或更新的测试文件和项目文档生成，审查覆盖异常会列在日报内。
 
+对于保留源提交的合并，Hermes 按问题的文件和行号追溯实际作者，周报消息中心按已匹配的账号通知。合并时新写的代码归合并提交作者。缺少有效行号、涉及多个作者或账号无法匹配的问题进入管理员提醒。压缩合并（squash merge）在 Git 历史中只有一条提交，按该提交作者处理。
+
 若同时保留旧 HTML 日报，采集和漏审检查分别使用同目录的 `zhoubao_legacy_review_scope.py fetch` 和 `zhoubao_legacy_review_scope.py check-missed`。两者都通过周报任务接口读取启用的项目及各项目的分支过滤设置。调用时可沿用 `REVIEW_SYSTEM_URL` 和 `REVIEW_WORKER_TOKEN`，或用 `--system-url` 和 `--config` 指定部署地址及包含任务令牌的本地文件。
 
 登录、修改密码、新建用户及重置密码的请求体均采用加密凭据：客户端从 `/api/auth/public-key` 获取当前进程的 RSA 公钥，以随机 AES-256-GCM 密钥加密整个 JSON 表单（请求路径作为认证附加数据），再以 RSA-OAEP/SHA-256 加密 AES 密钥。接口只接受 `key`、`iv`、`data` 三个 Base64 字段，不接受明文密码字段；数据库仍使用 Argon2 哈希存储密码。服务重启后公钥会更新，客户端每次提交都会重新获取。
@@ -97,7 +99,7 @@ hermes cron create "30 8 * * *" --name daily-open-code-review-zhoubao --script z
 
 ## 发布版本号
 
-登录后的侧栏版本号读取 `frontend/package.json` 的 `version`。鼠标悬停、点击或键盘聚焦侧栏版本号时，默认显示当前版本的更新说明。可用左右箭头按版本号查看历史，按 Esc 关闭。本次版本为 `3.1.0`。
+登录后的侧栏版本号读取 `frontend/package.json` 的 `version`。鼠标悬停、点击或键盘聚焦侧栏版本号时，默认显示当前版本的更新说明。可用左右箭头按版本号查看历史，按 Esc 关闭。本次版本为 `3.1.1`。
 
 发版说明省略引导功能相关的改动。每次生产发版先将变更描述写入一个 UTF-8 文本文件，再从仓库根目录执行：
 
