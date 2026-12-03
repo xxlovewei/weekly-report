@@ -7,6 +7,9 @@ services:
     environment:
       COOKIE_PATH: /zhoubao
       COOKIE_SECURE: "true"
+      DEPLOYMENT_GITLAB_TOKEN_KEY_FILE: /run/secrets/gitlab_token_key
+    secrets:
+      - gitlab_token_key
   web:
     container_name: zhoubao-server-web
     image: zhoubao-server-web:3.1.1
@@ -16,3 +19,7 @@ services:
         VITE_BASE: /zhoubao/
     volumes:
       - ./frontend/nginx.server.conf:/etc/nginx/conf.d/default.conf:ro
+
+secrets:
+  gitlab_token_key:
+    file: ${DEPLOYMENT_GITLAB_TOKEN_KEY_PATH:?请设置生产 GitLab 密钥文件路径}

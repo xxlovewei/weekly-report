@@ -43,6 +43,8 @@ docker compose -p zhoubao-01a13375-test -f compose.yaml -f compose.test.yaml up 
 
 新增发版计划时，管理员可在表单中合并远程分支或从所选分支的提交创建标签，操作立即写入 GitLab。每个项目在 `DEPLOYMENT_GITLAB_WRITE_TOKENS` 中单独配置具有 `api` 权限的令牌，键为 GitLab 实例地址加 `/` 和项目 ID。令牌账号需有目标分支合并及创建标签的权限，并遵守 GitLab 的保护规则、审批和流水线要求。
 
+生产环境将上述两项配置分别保存为 `fernet:…` 密文。先用项目的 Python 环境调用 `cryptography.fernet.Fernet.generate_key()`，把生成值写入项目目录外权限为 `0600` 的文件，并在 `.env` 中以 `DEPLOYMENT_GITLAB_TOKEN_KEY_PATH` 指向它。生产 Compose 仅向 API 容器挂载该密钥。使用带终端的 Python 环境在 `backend` 下执行 `python -m app.gitlab_credentials DEPLOYMENT_GITLAB_TOKENS /path/to/key`，在隐藏输入中提供令牌 JSON，再将输出密文填回同名配置项。写入令牌使用相同命令并传入 `DEPLOYMENT_GITLAB_WRITE_TOKENS`。生产 API 在启用密钥挂载后仅接受密文，管理员应将密钥与配置分开备份。
+
 启用后可在「发版计划」补录机房的当前版本和已知上线时间。补录基线或新增计划时，可从 GitLab 查询结果选择分支或标签。新增计划时可用「获取提交记录」把上一已上线版本之后的提交备注填入「升级内容」，同时选择分支和标签时优先使用标签。没有上一版本时，确认后查询最近两周。补录多个既有版本时按版本号从低到高登记。新增计划可一次选多个机房，每个机房独立确认清单和实际上线结果。已确认的清单将检查任务派发到备忘作者的任务箱。
 
 ## 设计与数据约定

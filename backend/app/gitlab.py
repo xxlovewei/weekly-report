@@ -9,6 +9,7 @@ from urllib.parse import quote, unquote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from fastapi import HTTPException
+from .gitlab_credentials import CredentialError, load_token_map
 
 SHA_PATTERN = r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
 RefKind = Literal["branches", "tags"]
@@ -21,10 +22,9 @@ class NoRedirect(HTTPRedirectHandler):
 
 def gitlab_token(setting, key):
     try:
-        tokens = json.loads(os.getenv(setting) or "{}")
-        token = tokens.get(key) if isinstance(tokens, dict) else None
-    except ValueError:
-        return None
+        token = load_token_map(setting).get(key)
+    except CredentialError as error:
+        raise HTTPException(503, str(error)) from None
     return token if isinstance(token, str) and token.strip() else None
 
 
