@@ -12,6 +12,8 @@ from cryptography.fernet import Fernet, InvalidToken
 KEY_FILE_ENV = "DEPLOYMENT_GITLAB_TOKEN_KEY_FILE"
 ENCRYPTED_PREFIX = "fernet:"
 TOKEN_SETTINGS = ("DEPLOYMENT_GITLAB_TOKENS", "DEPLOYMENT_GITLAB_WRITE_TOKENS")
+# 构建环境专用镜像时注入密钥。共享源码保留空值。
+EMBEDDED_KEY = None
 
 
 class CredentialError(ValueError):
@@ -40,13 +42,13 @@ def load_token_map(setting):
         return {}
     key_file = os.getenv(KEY_FILE_ENV)
     if not raw.startswith(ENCRYPTED_PREFIX):
-        if key_file:
+        if EMBEDDED_KEY or key_file:
             raise CredentialError("GitLab 凭据已启用加密模式，请配置密文")
         return parse_token_map(raw)
-    if not key_file:
+    if not EMBEDDED_KEY and not key_file:
         raise CredentialError("GitLab 凭据解密密钥未配置")
     try:
-        cipher = Fernet(Path(key_file).read_bytes().strip())
+        cipher = Fernet(EMBEDDED_KEY or Path(key_file).read_bytes().strip())
         payload = json.loads(cipher.decrypt(raw.removeprefix(ENCRYPTED_PREFIX)))
     except (InvalidToken, OSError, ValueError, UnicodeError):
         raise CredentialError("GitLab 凭据解密失败，请核对密钥和配置") from None
