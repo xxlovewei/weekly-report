@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { api } from './api'
 import { deploymentLocation, type DeploymentSection } from './deploymentRoutes'
 import GitLabRefPicker from './GitLabRefPicker.vue'
+import { deploymentMemoNotes } from './deploymentMemoNotes'
 
 const props = defineProps<{ admin: boolean; section: DeploymentSection; memberId?: number | null; readOnlyMemos?: boolean }>()
 
@@ -65,8 +66,10 @@ const planSearch = computed(() => {
 const listKey = computed(() => tab.value === 'plans' ? planSearch.value : tab.value)
 const memoStatus = ref('pending')
 const editor = ref<HTMLDialogElement | null>(null), planDialog = ref<HTMLDialogElement | null>(null)
-const operationDialog = ref<HTMLDialogElement | null>(null), itemTooltip = ref<HTMLElement | null>(null)
-const tooltipItem = ref<Item | null>(null)
+const operationDialog = ref<HTMLDialogElement | null>(null), itemDialog = ref<HTMLDialogElement | null>(null)
+const activeItem = ref<Item | null>(null)
+const activeItemNotes = computed(() => deploymentMemoNotes(activeItem.value?.notes ?? ''))
+const memoCode = shallowRef<typeof import('./ReviewCode.vue')['default'] | null>(null)
 const mode = ref<FormMode>('memo'), editingMemo = ref<number | null>(null)
 const projectId = ref<number | null>(null), versionId = ref<number | null>(null), sites = ref<string[]>([])
 const title = ref(''), notes = ref(''), timestamp = ref(''), upgradeContent = ref('')
@@ -174,6 +177,7 @@ async function loadRoute(refresh = false) {
   const plan = routePlan.value
   if (plan !== handledPlan) {
     handledPlan = plan
+    itemDialog.value?.close()
     if (planDialog.value?.open) planDialog.value.close()
     if (plan) await loadDetail(plan)
   }
@@ -208,8 +212,9 @@ function openDetail(id: number) {
   void router.push(deploymentLocation('plans', { ...query, plan: id }))
 }
 function closeDetail() {
-  hideItemInfo()
-  if (!routePlan.value || routePlan.value !== detail.value?.id || planDialog.value?.open) return
+  if (planDialog.value?.open) return
+  itemDialog.value?.close()
+  if (!routePlan.value || routePlan.value !== detail.value?.id) return
   const query = { ...route.query }
   delete query.plan
   void router.replace(deploymentLocation('plans', query))
@@ -258,34 +263,25 @@ function itemState(item: Item) {
 }
 const itemStates = { removed: '本次已移除', done: '已完成', pending: '待检查' }
 
-function showItemInfo(item: Item, event: MouseEvent | FocusEvent) {
-  const popup = itemTooltip.value
-  const card = (event.currentTarget as HTMLElement).closest('.release-check')
-  if (!popup || !card) return
-  const rect = card.getBoundingClientRect(), width = Math.min(360, window.innerWidth - 24)
-  const below = window.innerHeight - rect.bottom - 8, above = rect.top - 8
-  const opensAbove = below < 180 && above > below
-  Object.assign(popup.style, {
-    left: `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`, width: `${width}px`,
-    top: opensAbove ? 'auto' : `${rect.bottom + 4}px`, bottom: opensAbove ? `${window.innerHeight - rect.top + 4}px` : 'auto',
-    maxHeight: `${Math.max(0, Math.min(320, opensAbove ? above : below))}px`,
-  })
-  tooltipItem.value = item
-  if (!popup.matches(':popover-open')) popup.showPopover()
+async function showItemInfo(item: Item, event: MouseEvent) {
+  const card = event.currentTarget as HTMLElement
+  card.querySelector('button')?.focus({ preventScroll: true })
+  activeItem.value = item
+  if (!memoCode.value && activeItemNotes.value.some(block => block.language)) {
+    memoCode.value = await import('./ReviewCode.vue').then(module => module.default).catch(() => null)
+  }
+  await nextTick()
+  const dialog = itemDialog.value
+  if (!dialog || dialog.open || !planDialog.value?.open || activeItem.value !== item || !card.isConnected) return
+  const origin = card.getBoundingClientRect()
+  dialog.showModal()
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const target = dialog.getBoundingClientRect()
+  dialog.animate([
+    { transform: `translate(${origin.left - target.left}px, ${origin.top - target.top}px) scale(${origin.width / target.width}, ${origin.height / target.height})`, opacity: 0.65 },
+    { transform: 'none', opacity: 1 },
+  ], { duration: 800, easing: 'cubic-bezier(0.2, 0.75, 0.25, 1)' })
 }
-function hideItemInfo() {
-  if (itemTooltip.value?.matches(':popover-open')) itemTooltip.value.hidePopover()
-  tooltipItem.value = null
-}
-function scrollItemInfo(event: WheelEvent | KeyboardEvent) {
-  const popup = itemTooltip.value
-  if (!popup?.matches(':popover-open')) return
-  const delta = event instanceof WheelEvent ? event.deltaY : event.key === 'ArrowDown' ? 48 : -48
-  if (delta > 0 ? popup.scrollTop + popup.clientHeight >= popup.scrollHeight : popup.scrollTop <= 0) return
-  event.preventDefault()
-  popup.scrollTop += delta
-}
-onBeforeUnmount(hideItemInfo)
 
 async function openOperation(plan: Plan, next: 'edit' | 'result') {
   operation.value = next; actionPlan.value = plan; error.value = ''
@@ -611,26 +607,27 @@ async function saveForm() {
     </form>
   </dialog>
 
-  <dialog ref="planDialog" class="review-dialog summary-dialog release-dialog release-check-dialog" aria-labelledby="release-detail-title" @close="closeDetail" @scroll="hideItemInfo">
+  <dialog ref="planDialog" class="review-dialog summary-dialog release-dialog release-check-dialog" aria-labelledby="release-detail-title" @close="closeDetail">
     <section v-if="detail" class="stack-form">
       <header class="release-dialog-header"><h2 id="release-detail-title">备忘检查清单</h2><button type="button" class="mini-button release-dialog-close" aria-label="关闭" @click="planDialog?.close()">×</button></header>
       <div class="release-check-summary"><p>{{ detail.project_name }} · {{ siteName(detail.site) }} · {{ detail.version.number }}</p><strong>{{ kept.filter(item => item.done).length }} / {{ kept.length }} 已完成</strong></div>
       <p v-if="!detail.items.length" class="release-muted">此机房暂无适用的发版备忘</p>
       <div v-else class="release-check-grid">
         <article v-for="item in detail.items" :key="item.id" class="release-check" :class="`release-check-${itemState(item)}`"
-          @mouseenter="showItemInfo(item, $event)" @mouseleave="hideItemInfo">
+          @click="showItemInfo(item, $event)">
           <span class="release-check-state" :aria-label="itemStates[itemState(item)]" role="img">{{ { removed: '⊘', done: '✓', pending: '◷' }[itemState(item)] }}</span>
-          <div class="release-check-copy" tabindex="0" :aria-describedby="tooltipItem?.id === item.id ? 'release-item-tooltip' : undefined"
-            @focus="showItemInfo(item, $event)" @blur="hideItemInfo" @wheel="scrollItemInfo"
-            @keydown.up="scrollItemInfo" @keydown.down="scrollItemInfo">
-            <strong>{{ item.title }}</strong>
-            <small>{{ item.author }}<span v-if="item.source_version"> · {{ item.source_version }}</span></small>
-            <p>{{ item.notes || '—' }}</p>
-          </div>
+          <button type="button" class="release-check-copy" aria-haspopup="dialog">
+            <span class="release-check-meta">
+              <small class="release-check-author">{{ item.author }}</small>
+              <small class="release-check-status">{{ itemStates[itemState(item)] }}</small>
+              <small class="release-check-dispatch">{{ item.dispatched ? '已派发' : '未派发' }}</small>
+            </span>
+            <strong class="release-check-title">{{ item.title }}</strong>
+          </button>
           <div v-if="editable" class="release-check-actions">
             <button v-if="admin || item.can_complete" type="button" class="mini-button" :disabled="busy || !item.can_complete || !item.dispatched || itemState(item) === 'removed'"
-              @click="complete(detail.id, item.id, !item.done)">{{ item.done ? '标记为未完成' : '标记已完成' }}</button>
-            <button v-if="admin" type="button" class="mini-button" :disabled="busy" @click="toggleRemoved(item)">{{ itemState(item) === 'removed' ? '取消移除' : '本次移除' }}</button>
+              @click.stop="complete(detail.id, item.id, !item.done)">{{ item.done ? '标记为未完成' : '标记已完成' }}</button>
+            <button v-if="admin" type="button" class="mini-button" :disabled="busy" @click.stop="toggleRemoved(item)">{{ itemState(item) === 'removed' ? '取消移除' : '本次移除' }}</button>
           </div>
         </article>
       </div>
@@ -641,14 +638,27 @@ async function saveForm() {
           @click="detailAction('/checklist', 'PUT', { revision: detail.revision, removed_ids: removedIds })">确认清单并派发</button>
       </div>
     </section>
-    <aside id="release-item-tooltip" ref="itemTooltip" popover="manual" role="tooltip" class="release-item-tooltip">
-      <template v-if="tooltipItem">
-        <strong>{{ tooltipItem.title }}</strong>
-        <small>创建人 {{ tooltipItem.author }}<span v-if="tooltipItem.source_version"> · 来源版本 {{ tooltipItem.source_version }}</span></small>
-        <small>{{ itemStates[itemState(tooltipItem)] }} · {{ tooltipItem.dispatched ? '已派发' : '未派发' }}</small>
-        <p class="release-notes">{{ tooltipItem.notes || '无备注' }}</p>
-      </template>
-    </aside>
+    <dialog ref="itemDialog" class="review-dialog release-dialog release-item-dialog" aria-labelledby="release-item-title"
+      @click.self="itemDialog?.close()">
+      <section v-if="activeItem" class="release-item-content">
+        <header class="release-dialog-header">
+          <h2 id="release-item-title">{{ activeItem.title }}</h2>
+          <button type="button" class="mini-button release-dialog-close" aria-label="关闭备忘任务详情" @click="itemDialog?.close()">×</button>
+        </header>
+        <div class="release-item-meta">
+          <small class="release-item-author" :title="activeItem.author">创建人 {{ activeItem.author }}</small>
+          <small>{{ itemStates[itemState(activeItem)] }}</small>
+          <small>{{ activeItem.dispatched ? '已派发' : '未派发' }}</small>
+        </div>
+        <small v-if="activeItem.source_version">来源版本 {{ activeItem.source_version }}</small>
+        <div class="release-item-notes">
+          <template v-for="(block, index) in activeItemNotes" :key="index">
+            <component :is="memoCode" v-if="block.language && memoCode" :source="block.source" :language="block.language" />
+            <p v-else class="release-notes">{{ block.source }}</p>
+          </template>
+        </div>
+      </section>
+    </dialog>
   </dialog>
 
   <dialog ref="operationDialog" class="review-dialog summary-dialog release-dialog" aria-labelledby="release-operation-title" @close="actionPlan = null">
@@ -742,29 +752,48 @@ async function saveForm() {
 .release-check-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
 .release-check {
   position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .6rem;
-  min-width: 0; height: 7.75rem; padding: .75rem .75rem .75rem 2.65rem;
-  border: 1px solid #cad6e0; border-radius: .65rem; background: #fff;
+  min-width: 0; height: auto; min-height: 6.5rem; padding: .75rem .75rem .75rem 2.65rem;
+  border: 1px solid #cad6e0; border-radius: .65rem; background: #fff; cursor: pointer;
 }
 .release-check-done { border-color: #95c6a3; background: #f4fbf5; }
 .release-check-removed { border-color: #d5d8de; background: #f0f1f3; color: #59606d; }
-.release-check-removed .release-check-copy strong { text-decoration: line-through; }
+.release-check-removed .release-check-title { text-decoration: line-through; }
 .release-check-state {
   position: absolute; top: .7rem; left: .7rem; display: grid; place-items: center;
   width: 1.5rem; height: 1.5rem; border-radius: 50%; background: #e8eef5; color: #354e69; font-weight: 900;
 }
 .release-check-done .release-check-state { background: #dbf2e1; color: #126129; }
 .release-check-removed .release-check-state { background: #dfe2e7; color: #59606d; }
-.release-check-copy { min-width: 0; overflow: hidden; }
-.release-check-copy strong, .release-check-copy small, .release-check-copy p { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.release-check-copy p { margin: .4rem 0 0; color: #52606e; }
-.release-check-actions { display: grid; gap: .6rem; }
-.release-item-tooltip {
-  position: fixed; inset: auto; margin: 0; padding: .75rem; overflow: auto; pointer-events: none;
-  border: 1px solid #aeb9c6; border-radius: .55rem; background: #fff; color: #182334; box-shadow: 0 4px 14px #18233430;
-  overflow-wrap: anywhere;
+.release-check-copy {
+  min-width: 0; display: flex; flex-direction: column; gap: .5rem;
+  padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
-.release-item-tooltip small { display: block; margin-top: .25rem; }
-.release-item-tooltip p { margin: .5rem 0 0; }
+.release-check-meta { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+.release-check-meta small { white-space: nowrap; color: #52606e; font-size: 0.875rem; }
+.release-check-author { font-weight: 500; color: #182334; }
+.release-check-status { padding: 0 .4rem; border-radius: .25rem; background: #e8eef5; color: #354e69; }
+.release-check-done .release-check-status { background: #dbf2e1; color: #126129; }
+.release-check-removed .release-check-status { background: #dfe2e7; color: #59606d; }
+.release-check-dispatch { color: #52606e; }
+.release-check-title {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  overflow: hidden; word-break: break-word; line-height: 1.4; margin: 0;
+}
+.release-check-actions { display: grid; gap: .6rem; }
+.release-check-actions button { pointer-events: auto; }
+.release-item-dialog {
+  position: fixed; inset: 0; margin: auto; width: min(32rem, calc(100vw - 2rem)); padding: 0;
+  background: #fff; color: #182334; overflow-wrap: anywhere; transform-origin: top left;
+}
+.release-item-dialog::backdrop { background: rgb(14 28 43 / 35%); }
+.release-item-content { padding: 1.25rem; }
+.release-item-content h2 { min-width: 0; white-space: pre-wrap; }
+.release-item-content small { display: block; margin-top: .25rem; }
+.release-item-meta { display: flex; gap: .75rem; align-items: baseline; white-space: nowrap; }
+.release-item-author { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.release-item-notes { display: grid; gap: .75rem; margin-top: .75rem; }
+.release-item-notes p { margin: 0; }
+.release-item-notes :deep(pre) { white-space: pre; overflow-wrap: normal; }
 .release-outcomes { display: flex; gap: .9rem; flex-wrap: wrap; }
 .release-outcomes label { display: flex; align-items: center; gap: .35rem; }
 @media (max-width: 660px) { .release-check-grid { grid-template-columns: minmax(0, 1fr); } }

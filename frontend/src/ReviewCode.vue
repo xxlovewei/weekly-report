@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import hljs from 'highlight.js/lib/common'
 import 'highlight.js/styles/github.css'
 
-const props = defineProps<{ source: string; path: string }>()
+const props = defineProps<{ source: string; path?: string; language?: string }>()
 const languageByExtension: Record<string, string> = {
   c: 'c', cpp: 'cpp', cs: 'csharp', go: 'go', java: 'java', js: 'javascript',
   jsx: 'javascript', kt: 'kotlin', py: 'python', rb: 'ruby', rs: 'rust',
@@ -35,10 +35,10 @@ function removeCommonIndent(source: string) {
 
 const block = computed(() => {
   // Markdown 围栏中的语言优先，其次使用审查文件的扩展名。
-  const fence = props.source.trim().match(/^(`{3,}|~{3,})[ \t]*([\w.+#-]*)[^\r\n]*\r?\n([\s\S]*?)\r?\n[ \t]*\1[ \t]*$/)
-  const source = removeCommonIndent(fence?.[3] ?? props.source)
-  const extension = props.path.split('.').at(-1)?.toLowerCase() ?? ''
-  const requested = fence?.[2]?.toLowerCase() || languageByExtension[extension]
+  const fence = props.language ? null : props.source.trim().match(/^(`{3,}|~{3,})[ \t]*([\w.+#-]*)[^\r\n]*\r?\n([\s\S]*?)\r?\n[ \t]*\1[ \t]*$/)
+  const source = props.language ? props.source : removeCommonIndent(fence?.[3] ?? props.source)
+  const extension = props.path?.split('.').at(-1)?.toLowerCase() ?? ''
+  const requested = props.language || fence?.[2]?.toLowerCase() || languageByExtension[extension]
   if (!requested || !hljs.getLanguage(requested) || source.length > 30000) {
     return { source, html: '', language: requested }
   }
