@@ -14,6 +14,7 @@ for (const mode of ['补录部署基线', '新增发版计划'] as const) {
     const saved: unknown[] = []
     const savedTargets: unknown[] = []
     const commitRequests: unknown[] = []
+    const writes: unknown[] = []
     const messages = ['更新升级流程\n补充说明', '修复上线校验']
     await page.route('**/api/**', route => {
       const request = route.request(), url = new URL(request.url())
@@ -23,6 +24,15 @@ for (const mode of ['补录部署基线', '新增发版计划'] as const) {
         projects: [{ id: 1, name: '示例项目', level: 'national', network: 'internal', sites: ['national'] }],
         history_projects: [], sites: { national: '国铁侧' }, networks: { internal: '内服网' }, targets: [],
       } })
+      if (request.method() === 'POST' && path.endsWith('/merge')) {
+        writes.push(request.postDataJSON())
+        return route.fulfill({ status: 201, json: { iid: 17 } })
+      }
+      if (request.method() === 'POST' && path.endsWith('/tags')) {
+        const data = request.postDataJSON()
+        writes.push(data)
+        return route.fulfill({ status: 201, json: { name: data.name, sha: data.sha } })
+      }
       if (/(branches|tags)$/.test(path)) {
         const kind = path.endsWith('branches') ? 'branches' : 'tags'
         const search = url.searchParams.get('search') || ''
@@ -56,6 +66,28 @@ for (const mode of ['补录部署基线', '新增发版计划'] as const) {
     await dialog.getByLabel('版本号', { exact: true }).fill('1.2.3')
     const branches = dialog.getByRole('combobox', { name: 'GitLab 分支（选填）', exact: true })
     const tags = dialog.getByRole('combobox', { name: 'GitLab 标签（选填）', exact: true })
+    if (mode === '新增发版计划') {
+      const repository = dialog.getByText('GitLab 分支合并与打标签', { exact: true })
+      await repository.click()
+      await dialog.getByRole('combobox', { name: '源分支', exact: true }).click()
+      await dialog.getByRole('option', { name: /release\/1\.2\.3/ }).click()
+      await dialog.getByRole('combobox', { name: '目标分支', exact: true }).click()
+      await dialog.getByRole('option', { name: /main/ }).click()
+      page.once('dialog', confirmation => confirmation.accept())
+      await dialog.getByRole('button', { name: '合并分支' }).click()
+      await expect(dialog.getByText(/GitLab !17/)).toBeVisible()
+      await dialog.getByRole('combobox', { name: '标签来源分支', exact: true }).click()
+      await dialog.getByRole('option', { name: /main/ }).click()
+      await dialog.getByLabel('新标签名称').fill('v1.2.3')
+      page.once('dialog', confirmation => confirmation.accept())
+      await dialog.getByRole('button', { name: '打标签' }).click()
+      await expect(tags).toHaveValue('v1.2.3')
+      expect(writes).toEqual([
+        { source: branch.name, source_sha: branch.sha, target: 'main' },
+        { branch: 'main', sha: 'c'.repeat(40), name: 'v1.2.3' },
+      ])
+      await repository.click()
+    }
     await expect(dialog.getByRole('group', { name: '部署机房' })).toHaveCount(0)
     await expect(dialog.getByRole('button', { name: '查询分支' })).toHaveCount(0)
     await branches.click()
@@ -181,9 +213,13 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
       (url.searchParams.has('history') === (plan.status === 'failed')) ? [plan] : [],
     ) })
     if (pathname.endsWith('/plans/5/schedule')) {
-      expect(request.postDataJSON()).toEqual({ revision: 0, scheduled_at: '2026-11-26T14:00:00+08:00', upgrade_content: '新的上线说明' })
+      expect(request.postDataJSON()).toEqual({
+        revision: 0, scheduled_at: '2026-11-26T14:00:00+08:00', upgrade_content: '新的上线说明',
+        version: { number: '2.0.0', branch: 'main', sha: 'a'.repeat(40), tag: null, tag_sha: null },
+      })
       plan.upgrade_content = request.postDataJSON().upgrade_content
     }
+    if (pathname.endsWith('/branches')) return route.fulfill({ json: { items: [{ name: 'main', sha: 'a'.repeat(40) }], has_more: false } })
     if (pathname.endsWith('/plans/5/items/1')) plan.can_confirm = item.done = request.postDataJSON().done
     if (pathname.endsWith('/plans/5/checklist/refresh')) refreshes++
     if (pathname.endsWith('/plans/5/result')) {
@@ -210,7 +246,10 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
   await expect(row.getByRole('button', { name: '确认发版' })).toBeDisabled()
   await row.getByRole('button', { name: '修改' }).click()
   const edit = page.getByRole('dialog', { name: '修改发版计划' })
-  await expect(edit.locator('input, textarea, select')).toHaveCount(2)
+  await expect(edit.getByLabel('版本号', { exact: true })).toHaveCount(0)
+  await expect(edit.getByRole('combobox', { name: 'GitLab 标签（选填）' })).toBeVisible()
+  await edit.getByRole('combobox', { name: 'GitLab 分支（选填）' }).click()
+  await edit.getByRole('option', { name: /main/ }).click()
   await edit.getByLabel('升级内容').fill('新的上线说明')
   await edit.getByRole('button', { name: '保存', exact: true }).click()
   await expect(edit).toBeHidden()
@@ -221,8 +260,10 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
   await expect(page).toHaveURL(new RegExp(`/deployments/plans\\?plan=${plan.id}$`))
   const card = checklist.getByRole('article')
   await expect(card.getByRole('img', { name: '待检查' })).toBeVisible()
-  await card.hover()
-  await expect(checklist.getByRole('tooltip')).toContainText(longNote.trim())
+  await card.getByText('核对运行配置').click()
+  const memoDetails = checklist.getByRole('dialog', { name: '核对运行配置' })
+  await expect(memoDetails).toContainText(longNote.trim())
+  await memoDetails.getByRole('button', { name: '关闭备忘任务详情' }).click()
   await card.getByRole('button', { name: '标记已完成' }).click()
   await expect(card.getByRole('img', { name: '已完成', exact: true })).toBeVisible()
   await card.getByRole('button', { name: '标记为未完成' }).click()

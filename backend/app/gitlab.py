@@ -1,7 +1,8 @@
-"""审查配置和发版管理共用的 GitLab 只读仓库查询。"""
+"""审查配置和发版管理使用的 GitLab 仓库接口。"""
 import json
 import os
 import re
+from time import sleep
 from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlencode
@@ -16,6 +17,15 @@ RefKind = Literal["branches", "tags"]
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+def gitlab_token(setting, key):
+    try:
+        tokens = json.loads(os.getenv(setting) or "{}")
+        token = tokens.get(key) if isinstance(tokens, dict) else None
+    except ValueError:
+        return None
+    return token if isinstance(token, str) and token.strip() else None
 
 
 def gitlab_repository(project, *, use_project_url=False):
@@ -34,12 +44,8 @@ def gitlab_repository(project, *, use_project_url=False):
             identifier = quote(path, safe="")
     elif not base or not identifier:
         raise HTTPException(422, "请在审查配置补齐项目的 GitLab 地址和项目 ID")
-    try:
-        tokens = json.loads(os.getenv("DEPLOYMENT_GITLAB_TOKENS") or "{}")
-        token = tokens.get(base) if isinstance(tokens, dict) and base in allowed else None
-    except ValueError:
-        token = None
-    if not isinstance(token, str) or not token.strip():
+    token = gitlab_token("DEPLOYMENT_GITLAB_TOKENS", base) if base in allowed else None
+    if not token:
         raise HTTPException(503, "管理员尚未配置此 GitLab 实例的只读凭据")
     return f"{base}/api/v4/projects/{identifier}/repository", token
 
@@ -83,3 +89,115 @@ def ref_json(project, kind: RefKind, data):
         raise ValueError("invalid GitLab ref")
     directory = "tree" if kind == "branches" else "tags"
     return {"name": name, "url": f"{project.url}/-/{directory}/{quote(name, safe='')}", "sha": sha}
+
+
+def writable_project(project):
+    repository, _ = gitlab_repository(project)
+    # 写凭据按项目授权，引用查询继续使用原来的只读凭据。
+    token = gitlab_token("DEPLOYMENT_GITLAB_WRITE_TOKENS", f"{project.gitlab_url}/{project.gitlab_id}")
+    if not token:
+        raise HTTPException(503, "管理员尚未配置此项目的 GitLab 写入凭据")
+    return repository.removesuffix("/repository"), token
+
+
+def gitlab_request(url, token, method="GET", **payload):
+    headers = {"PRIVATE-TOKEN": token, "Content-Type": "application/json"}
+    body = json.dumps(payload).encode() if method != "GET" else None
+    try:
+        with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers, method=method), timeout=6) as response:
+            result = json.load(response)
+            if not isinstance(result, dict):
+                raise ValueError("invalid GitLab response")
+            return result
+    except HTTPError as error:
+        if error.code in {401, 403, 404}:
+            raise HTTPException(403, "GitLab 拒绝操作，请检查项目权限、凭据和保护规则") from error
+        if error.code in {400, 405, 409, 422}:
+            raise HTTPException(409, "GitLab 拒绝操作，请检查分支、标签和项目规则") from error
+        raise HTTPException(502, "GitLab 请求失败，操作结果待确认") from error
+    except (URLError, TimeoutError, ValueError) as error:
+        raise HTTPException(502, "GitLab 请求失败，操作结果待确认") from error
+
+
+def checked_branch(project, name, sha):
+    branch = gitlab_refs(project, "branches", name=name)
+    if branch["sha"] != sha:
+        raise HTTPException(409, f"分支 {name} 的提交已更新，请重新选择")
+    return branch
+
+
+def create_remote_tag(project, branch, sha, name):
+    root, token = writable_project(project)
+    checked_branch(project, branch, sha)
+    try:
+        tag = gitlab_request(f"{root}/repository/tags", token, "POST", tag_name=name, ref=sha)
+        if tag.get("name") == name and tag.get("commit", {}).get("id") == sha:
+            return ref_json(project, "tags", tag)
+    except HTTPException as error:
+        if error.status_code not in {409, 502}:
+            raise
+        # 请求结果不确定或标签已存在时，查询实际指向再决定是否成功。
+        try:
+            existing = gitlab_refs(project, "tags", name=name)
+        except HTTPException:
+            if error.status_code == 409:
+                raise HTTPException(409, "GitLab 无法创建标签，请检查标签名称及保护规则") from error
+            raise error
+        if existing["sha"] == sha:
+            return existing
+        raise HTTPException(409, "同名标签已存在，并指向其他提交") from error
+    raise HTTPException(502, "GitLab 返回的标签信息与请求不符，请在仓库中核对")
+
+
+def merge_remote_branches(project, source, sha, target):
+    if source == target:
+        raise HTTPException(422, "源分支和目标分支必须不同")
+    root, token = writable_project(project)
+    checked_branch(project, source, sha)
+    target_ref = gitlab_refs(project, "branches", name=target)
+    if target_ref["sha"] == sha:
+        raise HTTPException(409, "两个分支已指向同一提交")
+
+    requests = f"{root}/merge_requests"
+    mr = gitlab_request(requests, token, "POST", source_branch=source, target_branch=target,
+                        title=f"发版计划：合并 {source} 到 {target}", remove_source_branch=False, squash=False)
+    iid = mr.get("iid")
+    if type(iid) is not int or iid <= 0:
+        raise HTTPException(502, "GitLab 未返回有效的合并请求编号，请在仓库中核对")
+    path = f"{requests}/{iid}"
+    try:
+        # GitLab 异步计算可合并状态。只接受立即合并，避免稍后意外更新目标分支。
+        for attempt in range(5):
+            mr = gitlab_request(path, token)
+            status = mr.get("detailed_merge_status") or mr.get("merge_status")
+            if status not in {"unchecked", "checking", "preparing", "approvals_syncing", "cannot_be_merged_recheck"}:
+                break
+            if attempt < 4:
+                sleep(0.5)
+        if status == "conflict" or mr.get("has_conflicts"):
+            raise HTTPException(409, "源分支和目标分支存在合并冲突")
+        if status not in {"mergeable", "can_be_merged"}:
+            raise HTTPException(409, "GitLab 当前无法立即合并，请检查审批、流水线、分支规则或待合并提交")
+        try:
+            merged = gitlab_request(f"{path}/merge", token, "PUT", sha=sha, should_remove_source_branch=False,
+                                    squash=False)
+        except HTTPException as error:
+            if error.status_code != 409:
+                raise
+            mr = gitlab_request(path, token)
+            if mr.get("detailed_merge_status") == "conflict" or mr.get("has_conflicts"):
+                raise HTTPException(409, "源分支和目标分支存在合并冲突") from error
+            raise HTTPException(409, "GitLab 拒绝合并，请检查源分支是否更新及目标分支规则") from error
+        if merged.get("state") != "merged":
+            raise HTTPException(502, "GitLab 尚未确认合并结果")
+        return {"iid": iid}
+    except HTTPException as error:
+        if error.status_code == 502:
+            raise HTTPException(502, f"{error.detail}，请在 GitLab 核对合并请求 !{iid}") from error
+        try:
+            closed = gitlab_request(path, token, "PUT", state_event="close")
+            if closed.get("state") != "closed":
+                raise HTTPException(502)
+        except HTTPException:
+            raise HTTPException(error.status_code, f"{error.detail}。请在 GitLab 核对并关闭合并请求 !{iid}") from error
+        raise HTTPException(error.status_code, f"{error.detail}，本次合并请求已关闭") from error

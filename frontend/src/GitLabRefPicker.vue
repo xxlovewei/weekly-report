@@ -5,10 +5,10 @@ import { api } from './api'
 type GitLabRef = { name: string; sha: string }
 type RefPage = { items: GitLabRef[]; has_more: boolean }
 type ReviewRepository = { url: string; gitlab_url: string | null; gitlab_id: number | null }
-const props = defineProps<{ projectId?: number; kind: 'branches' | 'tags'; disabled?: boolean; reviewProject?: ReviewRepository }>()
+const props = defineProps<{ projectId?: number; kind: 'branches' | 'tags'; disabled?: boolean; reviewProject?: ReviewRepository; label?: string }>()
 const selected = defineModel<GitLabRef | null>({ default: null })
 const branches = defineModel<string[]>('branches', { default: () => [] })
-const label = computed(() => props.reviewProject ? '审查的分支名' : props.kind === 'branches' ? 'GitLab 分支' : 'GitLab 标签')
+const label = computed(() => props.label ?? (props.reviewProject ? '审查的分支名' : props.kind === 'branches' ? 'GitLab 分支' : 'GitLab 标签'))
 const input = ref<HTMLInputElement | null>(null)
 const root = ref<HTMLElement | null>(null)
 const menu = ref<HTMLElement | null>(null)
@@ -161,6 +161,10 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 watch(() => props.disabled, disabled => { if (disabled) closeList() })
+watch(selected, (value, previous) => {
+  if (value) text.value = value.name
+  else if (text.value === previous?.name) text.value = ''
+})
 onMounted(() => {
   document.addEventListener('pointerdown', onOutsidePointer)
   window.addEventListener('scroll', positionMenu, true)
@@ -176,7 +180,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="gitlab-ref-picker" @focusout="onFocusOut">
-    <label :for="inputId">{{ label }}{{ reviewProject ? '' : '（选填）' }}</label>
+    <label :for="inputId">{{ label }}{{ reviewProject || props.label ? '' : '（选填）' }}</label>
     <div class="gitlab-ref-input">
       <input :id="inputId" ref="input" :value="text" :disabled="disabled"
         role="combobox" type="text" maxlength="1000" autocomplete="off" :aria-expanded="open" aria-autocomplete="list"

@@ -1,0 +1,97 @@
+import json
+from types import SimpleNamespace
+from urllib.error import HTTPError
+
+import pytest
+from fastapi import HTTPException
+
+from app import gitlab
+
+
+BASE = "https://gitlab.example.com"
+SOURCE_SHA = "a" * 40
+TARGET_SHA = "b" * 40
+PROJECT = SimpleNamespace(gitlab_url=BASE, gitlab_id=42, url=f"{BASE}/team/app")
+
+
+@pytest.fixture
+def repository(monkeypatch):
+    monkeypatch.setenv("REVIEW_GITLAB_URLS", BASE)
+    monkeypatch.setenv("DEPLOYMENT_GITLAB_TOKENS", json.dumps({BASE: "read"}))
+    monkeypatch.setenv("DEPLOYMENT_GITLAB_WRITE_TOKENS", json.dumps({f"{BASE}/42": "write"}))
+    monkeypatch.setattr(gitlab, "sleep", lambda delay: None)
+
+    def install(responses):
+        calls = []
+        pending = iter(responses)
+
+        class Response:
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return None
+
+            def read(self):
+                return json.dumps(self.payload)
+
+        def open_request(request, timeout):
+            calls.append((request.full_url.split("/projects/42")[1], request.get_method(),
+                          request.get_header("Private-token"), json.loads(request.data) if request.data else None))
+            payload = next(pending)
+            if isinstance(payload, int):
+                raise HTTPError(request.full_url, payload, "", None, None)
+            response = Response()
+            response.payload = payload
+            return response
+
+        monkeypatch.setattr(gitlab, "build_opener", lambda *_: SimpleNamespace(open=open_request))
+        return calls
+
+    return install
+
+
+def ref(name, sha):
+    return {"name": name, "commit": {"id": sha}}
+
+
+@pytest.mark.parametrize("status", ["mergeable", "conflict"])
+def test_remote_merge_polls_and_only_updates_target_when_mergeable(repository, status):
+    calls = repository([
+        ref("feature", SOURCE_SHA), ref("main", TARGET_SHA), {"iid": 17},
+        {"detailed_merge_status": "checking"}, {"detailed_merge_status": status},
+        {"state": "merged" if status == "mergeable" else "closed"},
+    ])
+    if status == "mergeable":
+        assert gitlab.merge_remote_branches(PROJECT, "feature", SOURCE_SHA, "main") == {"iid": 17}
+        assert calls[-1] == ("/merge_requests/17/merge", "PUT", "write",
+                             {"sha": SOURCE_SHA, "should_remove_source_branch": False, "squash": False})
+    else:
+        with pytest.raises(HTTPException, match="存在合并冲突.*已关闭") as error:
+            gitlab.merge_remote_branches(PROJECT, "feature", SOURCE_SHA, "main")
+        assert error.value.status_code == 409
+        assert calls[-1] == ("/merge_requests/17", "PUT", "write", {"state_event": "close"})
+        assert all(not path.endswith("/merge") for path, *_ in calls)
+    assert [call[2] for call in calls] == ["read", "read", "write", "write", "write", "write"]
+
+
+@pytest.mark.parametrize("existing_sha", [None, SOURCE_SHA, TARGET_SHA])
+def test_remote_tag_pins_commit_and_handles_existing_tags(repository, existing_sha):
+    responses = [ref("feature", SOURCE_SHA)]
+    responses += [ref("v1.0", SOURCE_SHA)] if existing_sha is None else [405, ref("v1.0", existing_sha)]
+    calls = repository(responses)
+    if existing_sha == TARGET_SHA:
+        with pytest.raises(HTTPException, match="指向其他提交"):
+            gitlab.create_remote_tag(PROJECT, "feature", SOURCE_SHA, "v1.0")
+    else:
+        assert gitlab.create_remote_tag(PROJECT, "feature", SOURCE_SHA, "v1.0")["sha"] == SOURCE_SHA
+    assert calls[1] == ("/repository/tags", "POST", "write", {"tag_name": "v1.0", "ref": SOURCE_SHA})
+
+
+def test_stale_source_blocks_remote_write(repository):
+    calls = repository([ref("feature", TARGET_SHA)])
+    with pytest.raises(HTTPException, match="提交已更新"):
+        gitlab.create_remote_tag(PROJECT, "feature", SOURCE_SHA, "v1.0")
+    assert len(calls) == 1 and calls[0][1:3] == ("GET", "read")

@@ -177,9 +177,14 @@ def test_draft_version_changes_are_local_and_zero_checklist_can_release(gitlab_m
     assert draft["checklist_count"] == 1 and not draft["can_confirm"]
     ready = dispatch(operator, draft)
     edit["revision"] = ready["revision"]
+    edit["version"]["number"] = "1.0.2"
     assert operator.patch(f"{path}/schedule", json=edit).status_code == 409
-    del edit["version"]
-    assert operator.patch(f"{path}/schedule", json=edit).status_code == 200
+    edit["version"] = {"number": ready["version"]["number"], "branch": "hotfix", "tag": None}
+    changed = operator.patch(f"{path}/schedule", json=edit)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["version"]["branch"] == "hotfix"
+    assert changed.json()["version"]["tag"] is None
+    assert changed.json()["items"] == ready["items"]
 
 
 def test_dispatch_notifies_owner_and_deleting_plan_cleans_linked_tasks(gitlab_main):

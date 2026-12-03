@@ -76,6 +76,9 @@ const title = ref(''), notes = ref(''), timestamp = ref(''), upgradeContent = re
 const versions = ref<Version[]>([])
 const newVersion = ref(false), number = ref('')
 const branch = ref<GitLabRef | null>(null), tag = ref<GitLabRef | null>(null)
+const mergeSource = ref<GitLabRef | null>(null), mergeTarget = ref<GitLabRef | null>(null)
+const tagBranch = ref<GitLabRef | null>(null), tagName = ref('')
+const repositoryKey = ref(0), repositoryFeedback = ref('')
 const branchPicker = ref<InstanceType<typeof GitLabRefPicker> | null>(null), tagPicker = ref<InstanceType<typeof GitLabRefPicker> | null>(null)
 const busy = ref(false), error = ref(''), feedback = ref('')
 let loadedList: string | undefined, handledPlan: number | null = null
@@ -303,8 +306,8 @@ function saveOperation() {
       if (editTagPicker.value?.hasUnselectedText()) throw new Error('请从 GitLab 查询结果中选择标签，或清空标签')
       const version = { number: editNumber.value, branch: editBranch.value?.name ?? null, sha: editBranch.value?.sha || null,
         tag: editTag.value?.name ?? null, tag_sha: editTag.value?.sha || null }
-      const changed = plan.status === 'draft' && (version.number !== plan.version.number || version.branch !== plan.version.branch
-        || version.sha !== plan.version.sha || version.tag !== plan.version.tag || version.tag_sha !== plan.version.tag_sha)
+      const changed = version.number !== plan.version.number || version.branch !== plan.version.branch
+        || version.sha !== plan.version.sha || version.tag !== plan.version.tag || version.tag_sha !== plan.version.tag_sha
       await api(`${path}/schedule`, 'PATCH', { revision: plan.revision, scheduled_at: datePayload(schedule.value), upgrade_content: detailContent.value,
         ...(changed ? { version } : {}) })
     } else if (outcome.value && actual.value) {
@@ -337,6 +340,40 @@ function deleteMemo(memo: Memo) {
 function resetVersion() {
   branch.value = null; tag.value = null; number.value = ''
 }
+function resetRepositoryActions() {
+  mergeSource.value = null; mergeTarget.value = null; tagBranch.value = null
+  tagName.value = ''; repositoryFeedback.value = ''; repositoryKey.value++
+}
+async function mergeBranches() {
+  const source = mergeSource.value, target = mergeTarget.value
+  if (!projectId.value || !source || !target || source.name === target.name || busy.value) return
+  if (!window.confirm(`将 ${source.name} 合并到 ${target.name}，合并成功后立即更新 GitLab 目标分支。继续吗？`)) return
+  repositoryFeedback.value = ''
+  await run(async () => {
+    const result = await api<{ iid: number }>(`/deployments/projects/${projectId.value}/merge`, 'POST', {
+      source: source.name, source_sha: source.sha, target: target.name,
+    })
+    // 目标提交可能已变化，清除旧选择以便重新从 GitLab 查询。
+    if (branch.value?.name === target.name) branch.value = null
+    if (tagBranch.value?.name === target.name) tagBranch.value = null
+    mergeTarget.value = null
+    repositoryFeedback.value = `已合并 ${source.name} → ${target.name}（GitLab !${result.iid}）`
+  })
+}
+async function createTag() {
+  const source = tagBranch.value, name = tagName.value
+  if (!projectId.value || !source || !name || busy.value) return
+  if (!window.confirm(`将在 GitLab 创建标签 ${name}，指向 ${source.name} 的提交 ${source.sha.slice(0, 8)}。继续吗？`)) return
+  repositoryFeedback.value = ''
+  await run(async () => {
+    const result = await api<GitLabRef>(`/deployments/projects/${projectId.value}/tags`, 'POST', {
+      branch: source.name, sha: source.sha, name,
+    })
+    if (newVersion.value) tag.value = result
+    repositoryFeedback.value = `GitLab 标签 ${result.name} 已就绪（${result.sha.slice(0, 8)}）`
+    tagName.value = ''
+  })
+}
 async function loadVersions(selectId?: number) {
   versions.value = []
   versionId.value = null
@@ -347,10 +384,12 @@ async function loadVersions(selectId?: number) {
   newVersion.value = !versions.value.length
 }
 function changeProject() {
+  resetRepositoryActions()
   sites.value = (mode.value === 'memo' || project.value?.sites.length === 1) ? [...(project.value?.sites || [])] : []
   void run(() => loadVersions())
 }
 function openForm(next: FormMode, memo?: Memo) {
+  resetRepositoryActions()
   mode.value = next; editingMemo.value = memo?.id ?? null
   projectId.value = memo?.project_id ?? configured.value[0]?.id ?? null
   title.value = memo?.title || ''; notes.value = memo?.notes || ''
@@ -562,6 +601,21 @@ async function saveForm() {
         <option :value="null" disabled>请选择项目</option><option v-for="item in configured" :key="item.id" :value="item.id">{{ item.name }}</option>
       </select></label>
       <p v-if="project">{{ project.level === 'national' ? '国铁级' : '路局级' }} · {{ networkName(project.network) }}</p>
+      <details v-if="mode === 'plan' && projectId" :key="repositoryKey" class="release-fieldset">
+        <summary>GitLab 分支合并与打标签</summary>
+        <p>操作会立即写入 GitLab，可以随后保存发版计划。</p>
+        <div class="release-form-row">
+          <GitLabRefPicker v-model="mergeSource" :project-id="projectId" kind="branches" label="源分支" :disabled="busy" />
+          <GitLabRefPicker v-model="mergeTarget" :project-id="projectId" kind="branches" label="目标分支" :disabled="busy" />
+        </div>
+        <button type="button" class="secondary-button" :disabled="busy || !mergeSource || !mergeTarget || mergeSource.name === mergeTarget.name" @click="mergeBranches">合并分支</button>
+        <div class="release-form-row">
+          <GitLabRefPicker v-model="tagBranch" :project-id="projectId" kind="branches" label="标签来源分支" :disabled="busy" />
+          <label>新标签名称<input v-model.trim="tagName" type="text" maxlength="255" :disabled="busy" @keydown.enter.prevent="createTag" /></label>
+        </div>
+        <button type="button" class="secondary-button" :disabled="busy || !tagBranch || !tagName" @click="createTag">打标签</button>
+      </details>
+      <p v-if="repositoryFeedback" role="status">{{ repositoryFeedback }}</p>
       <fieldset v-if="project && project.level !== 'national'" class="release-fieldset">
         <legend>部署机房</legend>
         <div v-if="project.sites.length > 1" class="release-choice-actions">
@@ -670,7 +724,7 @@ async function saveForm() {
           <label v-if="actionPlan.status === 'draft'">版本号<input v-model.trim="editNumber" type="text" pattern="(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)" maxlength="40" required /></label>
           <label>计划时间（北京时间）<input v-model="schedule" type="datetime-local" required /></label>
         </div>
-        <div v-if="actionPlan.status === 'draft'" class="release-form-row">
+        <div class="release-form-row">
           <GitLabRefPicker ref="editBranchPicker" v-model="editBranch" :project-id="actionPlan.project_id" kind="branches" :disabled="busy" />
           <GitLabRefPicker ref="editTagPicker" v-model="editTag" :project-id="actionPlan.project_id" kind="tags" :disabled="busy" />
         </div>

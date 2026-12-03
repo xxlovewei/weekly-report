@@ -44,6 +44,18 @@ class VersionInput(VersionRefsInput):
     number: VersionNumber
 
 
+class MergeBranchesInput(Input):
+    source: str = Field(min_length=1, max_length=1000)
+    source_sha: str = Field(pattern=SHA_PATTERN)
+    target: str = Field(min_length=1, max_length=1000)
+
+
+class CreateTagInput(Input):
+    branch: str = Field(min_length=1, max_length=1000)
+    sha: str = Field(pattern=SHA_PATTERN)
+    name: str = Field(min_length=1, max_length=255)
+
+
 class CommitVersionInput(VersionRefsInput):
     number: VersionNumber | None = None
 
@@ -277,6 +289,20 @@ def resolve_version_refs(project, data, current=None):
             raise HTTPException(409, f"{label}提交已更新，请重新查询和选择{label}")
         values.update({name_key: name, url_key: ref["url"] if ref else None, sha_key: ref["sha"] if ref else None})
     return values
+
+
+@router.post("/projects/{project_id}/merge", status_code=201)
+def merge_branches(project_id: int, data: MergeBranchesInput, _=Depends(admin), db: Session = Depends(get_db)):
+    project = get_active_project(db, project_id)
+    checked_sites(project, None)
+    return gitlab.merge_remote_branches(project, data.source, data.source_sha, data.target)
+
+
+@router.post("/projects/{project_id}/tags", status_code=201)
+def create_tag(project_id: int, data: CreateTagInput, _=Depends(admin), db: Session = Depends(get_db)):
+    project = get_active_project(db, project_id)
+    checked_sites(project, None)
+    return gitlab.create_remote_tag(project, data.branch, data.sha, data.name)
 
 
 @router.post("/projects/{project_id}/commit-messages")
@@ -523,7 +549,7 @@ def withdraw_item(db, item, *, preserve_completion=False, delete_linked_tasks=Fa
 def schedule_plan(plan_id: int, data: ScheduleInput, actor=Depends(admin), db: Session = Depends(get_db)):
     if data.version is not None:
         original = get_plan(db, plan_id)
-        ensure_draft_version(original)
+        check_version_edit(original, data.version.number)
         if original.revision != data.revision:
             raise HTTPException(409, "计划内容已变化，请重新载入")
         project = get_active_project(db, original.project_id)
@@ -534,11 +560,14 @@ def schedule_plan(plan_id: int, data: ScheduleInput, actor=Depends(admin), db: S
     plan = editable_plan(db, plan_id, data.revision)
     prior = check_current_target(db, plan)
     if data.version is not None:
-        ensure_draft_version(plan)
+        check_version_edit(plan, data.version.number)
         project = get_active_project(db, plan.project_id)
         if mapping != (project.gitlab_url, project.gitlab_id, project.url):
             raise HTTPException(409, "项目配置已变化，请重新选择")
-        edit_draft_version(db, plan, data.version.number, refs, prior)
+        if data.version.number != plan.version.number:
+            edit_draft_version(db, plan, data.version.number, refs, prior)
+        else:
+            save_plan_refs(plan, refs)
     plan.scheduled_at = data.scheduled_at
     if data.upgrade_content is not None:
         plan.upgrade_content = data.upgrade_content
@@ -547,30 +576,32 @@ def schedule_plan(plan_id: int, data: ScheduleInput, actor=Depends(admin), db: S
     return plan_json(plan, details=True, actor=actor)
 
 
-def ensure_draft_version(plan):
-    if plan.status != "draft":
-        raise HTTPException(409, "检查清单已派发，只能修改计划时间和升级内容")
+def check_version_edit(plan, number):
+    if plan.status not in OPEN_STATES or (plan.status == "ready" and number != plan.version.number):
+        raise HTTPException(409, "当前计划状态不允许修改目标版本号")
+
+
+def save_plan_refs(plan, refs):
+    # 同一版本可能被其他机房或历史计划引用，引用变更只写入当前计划。
+    plan.version_refs = refs if any(getattr(plan.version, key) != value for key, value in refs.items()) else None
 
 
 def edit_draft_version(db, plan, number, refs, prior):
     if prior and version_key(number) <= version_key(prior.version.number):
         raise HTTPException(422, f"目标版本必须高于当前版本 {prior.version.number}")
-    previous = plan.version.number
     version = db.scalar(select(DeploymentVersion).where(DeploymentVersion.project_id == plan.project_id,
                                                          DeploymentVersion.number == number))
     if version is None:
         version = DeploymentVersion(project_id=plan.project_id, number=number, **refs)
         db.add(version)
     plan.version = version
-    # 同一版本可能被其他机房或历史计划引用，引用变更只写入当前计划。
-    plan.version_refs = refs if any(getattr(version, key) != value for key, value in refs.items()) else None
-    if number != previous:
-        candidates = memo_candidates(db, plan)
-        for item in plan.items[:]:
-            if item.memo_id not in candidates:
-                plan.items.remove(item)
-                db.delete(item)
-        append_candidates(plan, candidates, {item.memo_id for item in plan.items})
+    save_plan_refs(plan, refs)
+    candidates = memo_candidates(db, plan)
+    for item in plan.items[:]:
+        if item.memo_id not in candidates:
+            plan.items.remove(item)
+            db.delete(item)
+    append_candidates(plan, candidates, {item.memo_id for item in plan.items})
 
 
 @router.post("/plans/{plan_id}/checklist/refresh")
