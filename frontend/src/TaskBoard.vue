@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api, ApiError, newIdempotencyKey } from './api'
 import stopwatch from './assets/task-stopwatch.png'
 import { addDays } from './dates'
@@ -41,8 +42,10 @@ const dialogLabels = { edit: '保存', remove: '确认删除', return: '确认�
 const props = defineProps<{ targetTask?: number | null; targetRefresh?: number; plannedIds?: Set<number>; planBusy?: boolean; memberId?: number | null; readOnly?: boolean }>()
 const emit = defineEmits<{ 'add-plan': [id: number]; 'plan-drag': [id: number | null] }>()
 const planMode = computed(() => props.plannedIds !== undefined)
+const router = useRouter()
 
 const cards = ref<Card[]>([])
+let mounted = true
 const categories = ref<Category[]>([])
 const weekStart = ref('')
 const showHistory = ref(false)
@@ -259,6 +262,7 @@ onMounted(() => {
   void load()
 })
 onUnmounted(() => {
+  mounted = false
   document.removeEventListener('keydown', escapePreview)
   document.removeEventListener('scroll', dismissPreviewOutside, true)
   document.removeEventListener('pointerdown', dismissPreviewOutside, true)
@@ -367,9 +371,19 @@ function open(nextAction: Dialog) {
   }
   void nextTick(() => dialog.value?.showModal())
 }
-function editInboxCard(event: MouseEvent | KeyboardEvent, card: Card) {
-  if (props.readOnly || card.state !== 'inbox' || (event.target instanceof Element && event.target.closest('button, a'))) return
-  open({ kind: 'edit', card })
+function activateCard(event: MouseEvent | KeyboardEvent, card: Card) {
+  if (event.target instanceof Element && event.target.closest('button, a, [role="slider"]')) return
+  if (card.state === 'inbox') {
+    if (!props.readOnly) open({ kind: 'edit', card })
+  } else if (!planMode.value) {
+    void perform(async () => {
+      const memberId = props.memberId
+      const detail = await api<{ task_id: number; week: string } | null>(`/board-tasks/${card.id}/latest-detail${memberId ? `?user_id=${memberId}` : ''}`)
+      if (!mounted) return
+      if (!detail) { notice.value = '该任务暂无工作明细。'; return }
+      await router.push({ name: 'work', query: { week: detail.week, task: detail.task_id, user_id: memberId ?? undefined } })
+    })
+  }
 }
 async function loadRecipients() {
   const pending = action.value
@@ -553,12 +567,12 @@ function drop(event: DragEvent, state: State) {
             <article v-for="card in group.cards" :key="card.id" :id="`board-task-${card.id}`" class="board-card priority-edge" :data-priority="card.priority"
               tabindex="0" :data-card-id="card.id" :class="{ 'board-drop-before': dropBefore === card.id, 'board-target': targetTask === card.id, 'board-card-charging': card.state !== 'inbox' }"
               :aria-label="`${card.name || '未命名任务'}，优先级${card.priority}`" :draggable="canDrag(card)"
-              :aria-keyshortcuts="planMode && card.state === 'inbox' ? 'Enter' : undefined"
+              :aria-keyshortcuts="(planMode ? card.state === 'inbox' : card.state !== 'inbox') ? 'Enter' : undefined"
               :aria-describedby="previewId === card.id ? 'board-task-preview' : undefined"
               @pointerenter="schedulePreview($event, card)" @pointerleave="leavePreview"
               @focus="schedulePreview($event, card)" @focusout="leavePreview"
-              @dblclick="editInboxCard($event, card)"
-              @keydown.enter.self="planMode && editInboxCard($event, card)"
+              @dblclick="activateCard($event, card)"
+              @keydown.enter.self="(planMode ? card.state === 'inbox' : card.state !== 'inbox') && activateCard($event, card)"
               @dragstart="startDrag($event, card)" @dragend="resetDrag">
               <div v-if="card.state !== 'inbox'" class="board-charge-fill" aria-hidden="true"
                 :class="{ 'board-charge-adjusting': progressDraft?.cardId === card.id }" :style="{ '--charge': chargeValue(card) }" />
