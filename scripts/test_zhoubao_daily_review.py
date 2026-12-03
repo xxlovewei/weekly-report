@@ -1,9 +1,63 @@
+import os
+import subprocess
+import tempfile
 import unittest
 from collections import defaultdict
 from datetime import date
+from pathlib import Path
 from unittest.mock import patch
 
-from scripts.zhoubao_daily_review import branch_commits, finding
+from scripts.zhoubao_daily_review import branch_commits, collect, finding
+
+
+class MergeIssueAuthorTests(unittest.TestCase):
+    def test_merge_routes_each_issue_to_its_line_author(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder) / "project-1"
+            repo.mkdir()
+            env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "GIT_AUTHOR_DATE": "2026-12-01T10:00:00+08:00", "GIT_COMMITTER_DATE": "2026-12-01T10:00:00+08:00",
+                   "GIT_AUTHOR_NAME": "merger", "GIT_AUTHOR_EMAIL": "merger@example.invalid",
+                   "GIT_COMMITTER_NAME": "merger", "GIT_COMMITTER_EMAIL": "merger@example.invalid"}
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo, env=env, text=True,
+                                               stderr=subprocess.PIPE).strip()
+
+            git("init", "-b", "main", "--template=")
+            code = repo / "service.txt"
+            code.write_text("old target code\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "base")
+            git("checkout", "-b", "feature")
+            code.write_text("old target code\nAlice added a line\n", encoding="utf-8")
+            git("commit", "-am", "Alice change", "--author=Developer A <123-alice@example.invalid>")
+            code.write_text("old target code\nAlice added a line\nBob added a line\n", encoding="utf-8")
+            git("commit", "-am", "Bob change", "--author=bob <dev-b@example.invalid>")
+            git("checkout", "main")
+            first_parent = git("rev-parse", "HEAD")
+            env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "2026-12-02T10:00:00+08:00"
+            git("merge", "--no-ff", "--no-commit", "feature")
+            with code.open("a", encoding="utf-8") as file:
+                file.write("Added during the merge\n")
+            git("add", ".")
+            git("commit", "-m", "Merge feature")
+            merge = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/review/main", merge)
+
+            comments = [{"path": "service.txt", "start_line": start, "end_line": end}
+                        for start, end in [(2, 2), (3, 3), (4, 4), (2, 3), (1, 1), (None, None), (99, 99)]]
+            comments.append({"path": "missing.txt", "start_line": 1})
+            with patch("scripts.zhoubao_daily_review.sync_repo"), patch(
+                "scripts.zhoubao_daily_review.review_commit", return_value={"status": "complete", "comments": comments},
+            ) as review:
+                report = collect([{"id": 1, "alias": "Demo"}], date(2026, 12, 2), date(2026, 12, 3),
+                                 Path(folder), "", "", "ocr", env, {"alice": "Alice", "bob": "bob"},
+                                 {}, None)
+            self.assertEqual(review.call_args.args[-1], first_parent)
+            self.assertEqual(report["projects"][0]["commits"][0]["author"], "merger")
+            self.assertEqual([issue["author"] for issue in report["issues"]], ["Alice", "bob", "merger", "", "", "", "", ""])
+            self.assertTrue(all(issue["sha"] == merge for issue in report["issues"]))
 
 
 class BranchScopeTests(unittest.TestCase):

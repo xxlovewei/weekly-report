@@ -424,7 +424,14 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{cursor:not-allo
 .review-summary-head { display: flex; justify-content: space-between; align-items: start; gap: 12px; padding-bottom: 12px; border-bottom: 2px solid #000; }
 .review-summary-head h2 { margin: 0 0 4px; font-size: 24px; }
 .review-summary-head time, .summary-dialog > p { font-size: 13px; }
+.review-date-nav { display: flex; align-items: center; gap: 8px; }
+.review-date-nav time { min-width: 100px; text-align: center; }
 .summary-dialog > p { margin: 14px 0 0; }
+.commit-link { color: inherit; text-decoration: none; border-bottom: 1px solid #000; }
+.commit-link:hover { background: #ccff00; }
+.code-stats { display: inline-flex; gap: 6px; font-weight: 900; }
+.code-stats .additions { color: #008000; }
+.code-stats .deletions { color: #c00; }
 .review-summary-run, .review-summary-stats { display: grid; gap: 8px; margin: 14px 0; font-size: 14px; }
 .review-summary-run { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); }
 .review-summary-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }

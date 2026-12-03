@@ -34,6 +34,7 @@ REVIEW_BACKGROUND = f"""这是中文代码审查日报。每条审查意见的 c
 标识符、文件路径和代码保持原文。示例代码仅放在 suggestion_code，修改建议的中文说明仍须填写。
 """
 REVIEW_FIELDS = re.compile(r"(?m)^[ \t]*(?:#{1,6}[ \t]*)?\*{0,2}(问题标题|问题描述|风险说明|修改建议)\*{0,2}[：:][ \t]*\*{0,2}[ \t]*")
+BLAME_HEADER = re.compile(r"([0-9a-f]{40}|[0-9a-f]{64}) \d+ \d+(?: \d+)?")
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -124,6 +125,38 @@ def author_login(name, email, known):
     return name or prefix
 
 
+def merge_issue_author(repo, env, first_parent, sha, comment, known, deadline):
+    path = comment.get("path")
+    start = comment.get("start_line")
+    end = comment.get("end_line") or start
+    if not path or "\0" in path or type(start) is not int or type(end) is not int or not 0 < start <= end:
+        return ""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return ""
+    try:
+        # 限定到相对目标分支新增的历史。边界行来自目标分支已有历史，不参与归属。
+        output = process(["git", "blame", "--line-porcelain", "-L", f"{start},{end}",
+                          f"{first_parent}..{sha}", "--", path], repo, env, min(20, remaining))
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    authors = set()
+    name, email, boundary = "", "", True
+    for line in output.split("\n"):
+        if BLAME_HEADER.fullmatch(line):
+            name, email, boundary = "", "", False
+        elif line.startswith("author "):
+            name = line.removeprefix("author ")
+        elif line.startswith("author-mail "):
+            email = line.removeprefix("author-mail ").strip("<>")
+        elif line == "boundary":
+            boundary = True
+        elif line.startswith("\t") and not boundary:
+            authors.add(author_login(name, email, known))
+    # 一条问题只归属一人。缺少定位或涉及多人时，交给现有的无名氏通知处理。
+    return authors.pop()[:250] if len(authors) == 1 else ""
+
+
 def positive_signals(repo, sha, author, env):
     # 仅依据实际新增行给出可验证的评价，避免把未验证的代码改动描述为已通过测试。
     counts = defaultdict(int)
@@ -138,6 +171,25 @@ def positive_signals(repo, sha, author, env):
             counts["项目文档"] += 1
     return [f"补充或更新 {count} 个{label} · {sha[:8]} · 修改人：{author or '无名氏'}"
             for label, count in counts.items()]
+
+
+def code_stats(repo, sha, env):
+    """获取提交的代码变更统计（新增和删除行数）"""
+    try:
+        additions, deletions = 0, 0
+        for row in process(["git", "show", "--format=", "--numstat", "--first-parent", sha], repo, env, 45).splitlines():
+            fields = row.split("\t", 2)
+            if len(fields) != 3:
+                continue
+            # 跳过二进制文件（显示为 - - filename）
+            if fields[0] == "-" or fields[1] == "-":
+                continue
+            if fields[0].isdigit() and fields[1].isdigit():
+                additions += int(fields[0])
+                deletions += int(fields[1])
+        return additions, deletions
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None, None
 
 
 @contextmanager
@@ -172,7 +224,7 @@ def finding_title(summary, risk, category, path):
     return fallback if len(fallback) <= TITLE_MAX_LENGTH else f"{label}审查问题"
 
 
-def finding(project_id, day, commit, comment, occurrence):
+def finding(project_id, day, commit, comment, occurrence, *, author=None):
     content = (comment.get("content") or "").strip()
     parts = REVIEW_FIELDS.split(content)
     fields = {key: value.strip() for key, value in zip(parts[1::2], parts[2::2])}
@@ -193,7 +245,7 @@ def finding(project_id, day, commit, comment, occurrence):
     key = json.dumps([str(day), project_id, commit["sha"], anchor, occurrence[anchor]], ensure_ascii=False)
     return {
         "project_id": project_id, "fingerprint": hashlib.sha256(key.encode()).hexdigest(),
-        "author": commit["author"], "title": title,
+        "author": commit["author"] if author is None else author, "title": title,
         "severity": SEVERITIES.get(comment.get("severity"), "提示"), "category": category_label[:250],
         "dimension": dimension, "sha": commit["sha"], "commit_message": commit["message"],
         "path": path[:4000], "start_line": comment.get("start_line"), "end_line": comment.get("end_line"),
@@ -202,11 +254,13 @@ def finding(project_id, day, commit, comment, occurrence):
     }
 
 
-def review_commit(ocr, repo, sha, output, env, review_env, background, timeout):
+def review_commit(ocr, repo, sha, output, env, review_env, background, timeout, first_parent=None):
     output.unlink(missing_ok=True)
     process(["git", "checkout", "--quiet", "--detach", "--force", sha], repo, env, min(90, timeout))
+    # 合并审查以目标分支的合并前版本为基准，覆盖从源分支合入的变更。
+    revision = ["--from", first_parent, "--to", sha] if first_parent else ["--commit", sha]
     try:
-        process([ocr, "review", "--repo", str(repo), "--commit", sha, "--format", "json", "--audience", "agent",
+        process([ocr, "review", "--repo", str(repo), *revision, "--format", "json", "--audience", "agent",
                  "--background-file", str(background),
                  "--effort", "low", "--max-tokens", "40000", "--timeout", "6", "--output", str(output)],
                 repo, review_env, timeout)
@@ -241,17 +295,26 @@ def collect(projects, day, report_day, cache, base, token, ocr, env, known, revi
             commit = {"sha": sha, "branches": branches, "author": "", "title": "", "status": "failed"}
             summary["commits"].append(commit)
             try:
-                name, email, title, message = process(
-                    ["git", "show", "-s", "--format=%an%x00%ae%x00%s%x00%B", sha], repo, env, 30,
-                ).split("\0", 3)
+                parents, name, email, title, message = process(
+                    ["git", "show", "-s", "--format=%P%x00%an%x00%ae%x00%s%x00%B", sha], repo, env, 30,
+                ).split("\0", 4)
+                parents = parents.split()
+                first_parent = parents[0] if len(parents) > 1 else None
                 author = author_login(name, email, known)[:250]
                 commit.update(author=author, title=title[:5000])
                 summary["positives"].extend(positive_signals(repo, sha, author, env))
+                # 获取代码变更统计
+                additions, deletions = code_stats(repo, sha, env)
+                if additions is not None:
+                    commit["additions"] = additions
+                if deletions is not None:
+                    commit["deletions"] = deletions
                 remaining = int(deadline - time.monotonic())
                 if remaining < 30:
                     commit.update(status="skipped", reason="超过日报审查时长预算")
                     continue
-                raw = review_commit(ocr, repo, sha, cache / "ocr-result.json", env, review_env, background, min(remaining, 450))
+                raw = review_commit(ocr, repo, sha, cache / "ocr-result.json", env, review_env, background,
+                                    min(remaining, 450), first_parent)
                 model = (raw.get("llm") or {}).get("model")
                 if model:
                     models.add(model)
@@ -270,8 +333,10 @@ def collect(projects, day, report_day, cache, base, token, ocr, env, known, revi
                 else:
                     commit["reason"] = "OCR 未完成审查"
                 occurrence = defaultdict(int)
-                issues.extend(finding(project_id, report_day, {**commit, "message": message[:10000]}, comment, occurrence)
-                              for comment in comments)
+                for comment in comments:
+                    assignee = merge_issue_author(repo, env, first_parent, sha, comment, known, deadline) if first_parent else None
+                    issues.append(finding(project_id, report_day, {**commit, "message": message[:10000]},
+                                          comment, occurrence, author=assignee))
             except (OSError, subprocess.SubprocessError, ValueError):
                 commit["reason"] = "Git 或 OCR 运行失败或超时"
     return {"report_date": report_day.isoformat(), "commit_date": day.isoformat(),

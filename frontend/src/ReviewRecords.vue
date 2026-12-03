@@ -8,17 +8,33 @@ import type { ReviewIssue as Issue } from './types'
 
 const props = defineProps<{ day: string; summaryRequest: number; refreshKey: number }>()
 const router = useRouter()
+
+// 日期工具函数
+function formatDate(date: Date): string {
+  return date.toISOString().slice(0, 10)
+}
+function parseDate(dateStr: string): Date {
+  return new Date(dateStr + 'T12:00:00Z')
+}
+function addDays(dateStr: string, days: number): string {
+  const date = parseDate(dateStr)
+  date.setDate(date.getDate() + days)
+  return formatDate(date)
+}
+
 interface Commit {
   sha: string; author: string; author_name?: string; title: string; branches: string[]
   status: 'complete' | 'partial' | 'failed' | 'skipped'; reason: string
   ocr_elapsed?: string; ocr_comments?: number | null
   ocr_items_failed?: number | null; ocr_items_selected?: number | null
+  additions?: number | null; deletions?: number | null
 }
 interface Project { project_id: number; alias: string; commits: Commit[]; positives: string[]; error: string }
+interface ProjectWithGitLab extends Project { gitlab_url?: string | null; gitlab_id?: number | null }
 interface ReviewDay {
   projects: Record<string, string>; issues: Issue[]
   common_project_ids: number[]
-  summary: { commit_date: string; model: string; duration_seconds: number; projects: Project[] } | null
+  summary: { commit_date: string; model: string; duration_seconds: number; projects: ProjectWithGitLab[] } | null
 }
 const data = ref<ReviewDay | null>(null)
 const draft = ref<Record<number, { status: string; notes: string }>>({})
@@ -40,6 +56,13 @@ const projectsExpanded = ref(false)
 const projectIds = computed(() => Object.keys(data.value?.projects || {}))
 const commonProjectIds = computed(() => new Set(data.value?.common_project_ids))
 const hasOtherProjects = computed(() => projectIds.value.some(id => !commonProjectIds.value.has(Number(id))))
+
+// 弹窗内日期切换相关状态
+const dialogDay = ref(props.day)
+const dialogData = ref<ReviewDay | null>(null)
+const dialogLoading = ref(false)
+const dialogError = ref('')
+
 const filterSummary = computed(() => {
   const levels = severities.filter(level => severity.value.includes(level))
   const projects = selected.value.map(id => data.value?.projects[id]).filter(Boolean)
@@ -111,7 +134,79 @@ watch(() => [props.day, props.refreshKey] as const, async ([day]) => {
   } catch (cause) { if (current === serial) error.value = (cause as Error).message }
   finally { if (current === serial) loading.value = false }
 }, { immediate: true })
-watch(() => props.summaryRequest, () => { if (!dialog.value?.open) dialog.value?.showModal() })
+
+// 加载弹窗数据
+let dialogSerial = 0
+async function loadDialogData(day: string) {
+  const current = ++dialogSerial
+  dialogLoading.value = true
+  dialogError.value = ''
+  dialogData.value = null
+  try {
+    const result = await api<ReviewDay>(`/reviews/days/${day}`)
+    if (current !== dialogSerial) return
+    dialogData.value = result
+  } catch (cause) {
+    if (current === dialogSerial) dialogError.value = (cause as Error).message
+  } finally {
+    if (current === dialogSerial) dialogLoading.value = false
+  }
+}
+
+// 切换弹窗日期
+function changeDialogDay(offset: number) {
+  dialogDay.value = addDays(dialogDay.value, offset)
+  void loadDialogData(dialogDay.value)
+}
+
+// 弹窗打开时初始化
+watch(() => props.summaryRequest, () => {
+  if (!dialog.value || dialog.value.open) return
+  dialogDay.value = props.day
+  if (data.value) {
+    dialogSerial += 1
+    dialogLoading.value = false
+    dialogError.value = ''
+    dialogData.value = data.value
+  } else {
+    void loadDialogData(dialogDay.value)
+  }
+  dialog.value.showModal()
+})
+
+// 计算属性 - 使用弹窗数据
+const dialogCommitCount = computed(() => dialogData.value?.summary?.projects.reduce((total, project) => total + project.commits.length, 0) || 0)
+const dialogReviewedCount = computed(() => dialogData.value?.summary?.projects.reduce((total, project) => total + project.commits.filter(commit => commit.status === 'complete').length, 0) || 0)
+const dialogContributors = computed(() => new Set(dialogData.value?.summary?.projects.flatMap(project => project.commits.map(commit => commit.author).filter(Boolean))).size)
+const dialogDuration = computed(() => {
+  const seconds = dialogData.value?.summary?.duration_seconds || 0
+  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+})
+const dialogPositiveProjects = computed(() => (dialogData.value?.summary?.projects || []).filter(project => project.positives.length))
+const dialogCoverageProjects = computed(() => (dialogData.value?.summary?.projects || []).filter(project => project.error || project.commits.length))
+const dialogCoverageCounts = computed(() => Object.entries(statusLabel).map(([status, label]) => ({
+  label, count: dialogCoverageProjects.value.reduce((total, project) => total + project.commits.filter(commit => commit.status === status).length, 0),
+})))
+const dialogIssueCountsByCommit = computed(() => {
+  const counts = new Map<string, number>()
+  for (const issue of dialogData.value?.issues || []) {
+    const key = `${issue.project_id}:${issue.sha}`
+    counts.set(key, (counts.get(key) || 0) + 1)
+  }
+  return counts
+})
+const dialogSeverityCounts = computed(() => severities.map(label => ({
+  label, count: dialogData.value?.issues.filter(issue => issue.severity === label).length || 0,
+})))
+
+// 生成 GitLab 提交链接
+function getCommitUrl(project: ProjectWithGitLab, sha: string): string | undefined {
+  if (!project.gitlab_url || !project.gitlab_id) return undefined
+  // 移除 GitLab URL 末尾的斜杠
+  const baseUrl = project.gitlab_url.replace(/\/$/, '')
+  return `${baseUrl}/${project.gitlab_id}/-/commit/${sha}`
+}
+
 function selectAll(value: boolean) {
   allProjects.value = value
   selected.value = value ? projectIds.value : []
@@ -293,26 +388,35 @@ function toggleSeverity(level: string) {
   </section>
   <dialog ref="dialog" class="review-dialog summary-dialog review-report-dialog" aria-labelledby="review-summary-title">
     <header class="review-summary-head">
-      <div><h2 id="review-summary-title">审查总结</h2><time :datetime="day">{{ day }}</time></div>
+      <div>
+        <h2 id="review-summary-title">审查总结</h2>
+        <div class="review-date-nav">
+          <button class="mini-button" type="button" aria-label="前一天" title="前一天" :disabled="dialogLoading" @click="changeDialogDay(-1)">‹</button>
+          <time :datetime="dialogDay">{{ dialogDay }}</time>
+          <button class="mini-button" type="button" aria-label="后一天" title="后一天" :disabled="dialogLoading" @click="changeDialogDay(1)">›</button>
+        </div>
+      </div>
       <button class="mini-button" @click="dialog?.close()">关闭</button>
     </header>
-    <template v-if="data?.summary">
+    <p v-if="dialogLoading" role="status">正在加载 {{ dialogDay }} 的审查总结…</p>
+    <p v-else-if="dialogError" class="review-error" role="alert">{{ dialogError }}</p>
+    <template v-else-if="dialogData?.summary">
       <dl class="review-summary-run">
-        <div><dt>审查模型</dt><dd><code>{{ data.summary.model }}</code></dd></div>
-        <div><dt>审查时长</dt><dd>{{ duration }}</dd></div>
-        <div><dt>提交日期</dt><dd>{{ data.summary.commit_date }}</dd></div>
+        <div><dt>审查模型</dt><dd><code>{{ dialogData.summary.model }}</code></dd></div>
+        <div><dt>审查时长</dt><dd>{{ dialogDuration }}</dd></div>
+        <div><dt>提交日期</dt><dd>{{ dialogData.summary.commit_date }}</dd></div>
       </dl>
       <dl class="review-summary-stats">
-        <div><dt>审查项目</dt><dd>{{ data.summary.projects.length }}</dd></div>
-        <div><dt>修改人</dt><dd>{{ contributors }}</dd></div>
-        <div><dt>完整审查 / 提交</dt><dd>{{ reviewedCount }} / {{ commitCount }}</dd></div>
-        <div><dt>问题总数</dt><dd>{{ data.issues.length }}</dd></div>
+        <div><dt>审查项目</dt><dd>{{ dialogData.summary.projects.length }}</dd></div>
+        <div><dt>修改人</dt><dd>{{ dialogContributors }}</dd></div>
+        <div><dt>完整审查 / 提交</dt><dd>{{ dialogReviewedCount }} / {{ dialogCommitCount }}</dd></div>
+        <div><dt>问题总数</dt><dd>{{ dialogData.issues.length }}</dd></div>
       </dl>
       <div class="review-tags review-summary-severities" aria-label="问题严重程度分布">
-        <span v-for="{ label, count } in severityCounts" :key="label" class="review-severity" :data-level="label">{{ label }} {{ count }}</span>
+        <span v-for="{ label, count } in dialogSeverityCounts" :key="label" class="review-severity" :data-level="label">{{ label }} {{ count }}</span>
       </div>
       <div class="review-report-body" tabindex="0" role="region" aria-label="审查报告明细">
-        <section v-for="project in positiveProjects" :key="project.project_id" class="review-summary-project">
+        <section v-for="project in dialogPositiveProjects" :key="project.project_id" class="review-summary-project">
           <header><h3>{{ project.alias }}</h3><span>{{ project.commits.length }} 个提交</span></header>
           <p v-if="project.error" class="review-error">{{ project.error }}</p>
           <h4>正面评价</h4>
@@ -320,21 +424,27 @@ function toggleSeverity(level: string) {
         </section>
         <section class="review-summary-project" aria-labelledby="review-coverage-heading">
           <h3 id="review-coverage-heading">审查覆盖说明</h3>
-          <p v-if="!coverageProjects.length">本次日报没有待审查的提交。</p>
+          <p v-if="!dialogCoverageProjects.length">本次日报没有待审查的提交。</p>
           <template v-else>
-            <p>{{ coverageCounts.map(({ label, count }) => `${label} ${count} 个提交`).join(' · ') }}</p>
-            <p v-if="coverageProjects.some(project => project.error || project.commits.some(commit => commit.status !== 'complete'))">
+            <p>{{ dialogCoverageCounts.map(({ label, count }) => `${label} ${count} 个提交`).join(' · ') }}</p>
+            <p v-if="dialogCoverageProjects.some(project => project.error || project.commits.some(commit => commit.status !== 'complete'))">
               建议优先补审未完整覆盖的提交，并检查读取失败的项目。
             </p>
-            <details v-for="project in coverageProjects" :key="project.project_id" open>
+            <details v-for="project in dialogCoverageProjects" :key="project.project_id" open>
             <summary>{{ project.alias }} · {{ project.commits.length }} 个提交</summary>
             <p v-if="project.error" class="review-error">{{ project.error }}</p>
             <ul class="review-coverage">
               <li v-for="commit in project.commits" :key="commit.sha">
                 <span class="status-tag" :class="{ completed: commit.status === 'complete', pending: commit.status !== 'complete' }">{{ statusLabel[commit.status] }}</span>
                 <div>
-                  <code>{{ commit.sha.slice(0, 8) }}</code> · {{ commit.author_name || commit.author || '无名氏' }}<template v-if="commit.title"> · {{ commit.title }}</template>
-                  <p>{{ commit.ocr_comments ?? issueCountsByCommit.get(`${project.project_id}:${commit.sha}`) ?? 0 }} 条意见<template v-if="commit.ocr_elapsed"> · 耗时 {{ commit.ocr_elapsed }}</template></p>
+                  <a v-if="getCommitUrl(project, commit.sha)" :href="getCommitUrl(project, commit.sha)" target="_blank" rel="noopener noreferrer" class="commit-link">
+                    <code>{{ commit.sha.slice(0, 8) }}</code>
+                  </a>
+                  <code v-else>{{ commit.sha.slice(0, 8) }}</code>
+                  · {{ commit.author_name || commit.author || '无名氏' }}<template v-if="commit.title"> · {{ commit.title }}</template>
+                  <p>
+                    {{ commit.ocr_comments ?? dialogIssueCountsByCommit.get(`${project.project_id}:${commit.sha}`) ?? 0 }} 条意见<template v-if="commit.ocr_elapsed"> · 耗时 {{ commit.ocr_elapsed }}</template><template v-if="commit.additions != null || commit.deletions != null"> · <span class="code-stats"><span v-if="commit.additions != null" class="additions">+{{ commit.additions }}</span><span v-if="commit.deletions != null" class="deletions">-{{ commit.deletions }}</span></span></template>
+                  </p>
                   <p v-if="commit.reason || commit.ocr_items_failed != null">{{ commit.reason }}<template v-if="commit.ocr_items_failed != null"> · {{ commit.ocr_items_selected }} 个审查项中 {{ commit.ocr_items_failed }} 个失败</template></p>
                 </div>
               </li>
@@ -344,6 +454,6 @@ function toggleSeverity(level: string) {
         </section>
       </div>
     </template>
-    <p v-else>{{ loading ? '正在加载日报…' : error || '当天暂无审查日报' }}</p>
+    <p v-else>当天暂无审查日报</p>
   </dialog>
 </template>

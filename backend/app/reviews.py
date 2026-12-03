@@ -299,6 +299,8 @@ class CommitSummary(Input):
     ocr_comments: int | None = Field(default=None, ge=0)
     ocr_items_failed: int | None = Field(default=None, ge=0)
     ocr_items_selected: int | None = Field(default=None, ge=0)
+    additions: int | None = Field(default=None, ge=0)
+    deletions: int | None = Field(default=None, ge=0)
 
 
 class ProjectSummary(Input):
@@ -390,13 +392,21 @@ def report_day(report_date: date, auth=Depends(active_session), db: Session = De
     ).outerjoin(Week, Week.id == Task.week_id).where(ReviewIssue.report_date == report_date).order_by(ReviewIssue.id))
     issues = [issue_json(row, names, auth[0], owner) for row, owner in rows]
     historical = {p["project_id"]: p["alias"] for p in run.projects}
+    # 收集所有项目的 GitLab 信息
+    all_project_ids = {p["project_id"] for p in run.projects}
+    gitlab_info = {}
+    for project_id in all_project_ids:
+        project = db.get(ReviewProject, project_id)
+        if project and project.gitlab_url and project.gitlab_id:
+            gitlab_info[project_id] = {"gitlab_url": project.gitlab_url, "gitlab_id": project.gitlab_id}
     for issue in issues:
         project_id = issue["project_id"]
         if project_id not in historical and project_id not in projects:
             historical[project_id] = db.get(ReviewProject, project_id).alias
     # 展示历史日报时按登录 ID 查询当前姓名，保留原始提交人字段。
     summary_projects = [
-        {**project, "commits": [
+        {**project, "gitlab_url": gitlab_info.get(project["project_id"], {}).get("gitlab_url"),
+         "gitlab_id": gitlab_info.get(project["project_id"], {}).get("gitlab_id"), "commits": [
             {**commit, "author_name": names.get(commit["author"].lower(), commit["author"] or "无名氏")}
             for commit in project["commits"]
         ]}

@@ -189,6 +189,31 @@ def test_daily_report_is_retry_safe_and_syncs_issue_status_with_weekly_task(monk
     assert (resumed_task["review_issue_id"], resumed_task["status"], resumed_task["description"]) == (unknown["id"], "40%", "")
 
 
+def test_merge_issue_notifications_follow_issue_authors(monkeypatch):
+    admin, alice, bob = client("admin"), client("alice"), client("bob")
+    project = admin.post("/api/reviews/projects", json={"name": "Demo", "url": "https://git.example.com/team/demo"}).json()
+    monkeypatch.setenv("REVIEW_WORKER_TOKEN", "local-test-worker-token")
+    headers = {"Authorization": "Bearer local-test-worker-token"}
+    sha = "a" * 40
+    issue = {"project_id": project["id"], "title": "调用前检查参数", "severity": "中危",
+             "sha": sha, "commit_message": "Merge feature", "risk": "检查参数可避免异常"}
+    report = {"report_date": "2026-12-03", "commit_date": "2026-12-02", "model": "model", "duration_seconds": 1,
+              "projects": [{"project_id": project["id"], "alias": "Demo", "positives": [],
+                            "commits": [{"sha": sha, "author": "admin", "title": "Merge feature", "status": "complete"}]}],
+              "issues": [{**issue, "fingerprint": "1" * 64, "author": "alice"},
+                         {**issue, "fingerprint": "2" * 64, "author": "bob"}]}
+    worker = "/api/reviews/worker/reports"
+    assert admin.post(worker, json=report, headers=headers).status_code == 200
+    assert len(alice.get("/api/notifications").json()["items"]) == 1
+    assert len(bob.get("/api/notifications").json()["items"]) == 1
+    assert admin.get("/api/notifications").json()["items"] == []
+    # 无法确定具体作者的问题由管理员接收。同日重投不重复提醒已有收件人。
+    report["issues"].append({**issue, "fingerprint": "3" * 64, "author": ""})
+    assert admin.post(worker, json=report, headers=headers).status_code == 200
+    for user in (admin, alice, bob):
+        assert len(user.get("/api/notifications").json()["items"]) == 1
+
+
 def test_transfer_notification_access_filters_and_read_state():
     admin, alice, bob = client("admin"), client("alice"), client("bob")
     week_start = current_week()
