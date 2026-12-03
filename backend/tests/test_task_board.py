@@ -24,13 +24,18 @@ def test_work_week_access_and_admin_member_edit():
 
 
 def test_board_move_and_week_status_sync(monkeypatch):
-    alice, bob = client("alice"), client("bob")
+    alice, bob, admin = client("alice"), client("bob"), client("admin")
     board = "/api/board-tasks"
     week = f"/api/weeks/{current_week()}"
     created = alice.post(board, json={"name": "联调接口", "category_name": "联调联试", "priority": "高"})
     assert created.status_code == 201, created.text
     card = created.json()
     path = f"{board}/{card['id']}/status"
+    latest = f"{board}/{card['id']}/latest-detail"
+    alice_id = alice.get("/api/auth/me").json()["user"]["id"]
+    assert alice.get(latest).json() is None
+    assert bob.get(latest).status_code == 404
+    assert bob.get(latest, params={"user_id": alice_id}).status_code == 403
     body = {"state": "done", "revision": card["revision"], "week_start": str(current_week())}
     assert bob.patch(path, json=body).status_code == 404
     moved = alice.patch(path, json=body)
@@ -54,12 +59,18 @@ def test_board_move_and_week_status_sync(monkeypatch):
     completed_week = current_week()
     next_week = completed_week + timedelta(days=7)
     monkeypatch.setattr("app.main.current_work_week", lambda: next_week)
+    assert admin.get(latest, params={"user_id": alice_id}).json() == {
+        "task_id": detail["id"], "week": str(completed_week),
+    }
     card, = alice.get(board).json()["tasks"]
     edited = alice.patch(f"{board}/{card['id']}?revision={card['revision']}&week_start={next_week}", json={"notes": "跨周补记"})
     assert edited.status_code == 200 and edited.json()["completed_week"] == str(completed_week)
     body.update(state="in_progress", revision=edited.json()["revision"], week_start=str(next_week))
     reopened = alice.patch(path, json=body)
     assert reopened.status_code == 200 and reopened.json()["completed_week"] is None
+    recent, = alice.get(f"/api/weeks/{next_week}").json()["tasks"]
+    assert recent["id"] != detail["id"]
+    assert alice.get(latest).json() == {"task_id": recent["id"], "week": str(next_week)}
     body.update(state="done", revision=reopened.json()["revision"])
     recompleted = alice.patch(path, json=body)
     assert recompleted.status_code == 200 and recompleted.json()["completed_week"] == str(next_week)

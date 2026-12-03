@@ -232,6 +232,21 @@ def list_cards(user_id: int | None = None, auth=Depends(active_session), db: Ses
     return {"current_week": start.isoformat(), "tasks": list(cards.values()), "reminders": reminders}
 
 
+@router.get("/{card_id}/latest-detail")
+def get_latest_detail(card_id: int, user_id: int | None = None, auth=Depends(active_session), db: Session = Depends(get_db)):
+    owner_id = main.work_owner(db, auth[0], user_id)
+    card = db.get(BoardTask, card_id)
+    if card is None or card.user_id != owner_id:
+        raise HTTPException(404, "看板任务不存在")
+    # 按明细所属周定位，卡片的完成周和更新时间不一定等于最后一次填写的周。
+    detail = db.execute(select(BoardTaskDetail.task_id, Week.start_date)
+                        .join(Week, Week.id == BoardTaskDetail.week_id)
+                        .where(BoardTaskDetail.board_task_id == card_id, Week.user_id == owner_id,
+                               Week.start_date <= main.current_work_week())
+                        .order_by(Week.start_date.desc()).limit(1)).first()
+    return {"task_id": detail.task_id, "week": detail.start_date.isoformat()} if detail else None
+
+
 @router.patch("/reminders/{notification_id}")
 def acknowledge_reminder(notification_id: int, auth=Depends(active_session), db: Session = Depends(get_db)):
     owner = auth[0].id

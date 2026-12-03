@@ -177,7 +177,6 @@ const messageJumpNotice = ref('')
 const boardTargetRefresh = ref(0)
 watch(() => route.fullPath, () => {
   messageJumpNotice.value = ''
-  if (route.name === 'work' && route.query.task) workMember.value = null
 }, { flush: 'sync' })
 watch(() => user.value?.id, () => {
   workMember.value = null
@@ -488,13 +487,20 @@ async function loadPage() {
       else if (!currentWorkWeek.value) selectedWeek.value = context.current_week
       currentWorkWeek.value = context.current_week
       workMembers.value = context.members
+      // 看板定位带上所属成员，刷新链接后也能打开同一份周明细。
+      if (targetTask.value) {
+        const member = workMembers.value.find(item => String(item.id) === route.query.user_id)
+        workMember.value = member && member.id !== user.value.id ? member.id : null
+      }
       if (!workMembers.value.some(member => member.id === workMember.value)) workMember.value = null
       const categoryPath = workMemberQuery.value ? `/categories?${workMemberQuery.value}` : '/categories'
       const [weekData, categoryData] = await Promise.all([api<WeekData>(workPath()), api<Category[]>(categoryPath)])
       if (serial !== loadSerial) return
       week.value = weekData; categories.value = categoryData
       if (targetTask.value && weekData.tasks.some(task => task.id === targetTask.value)) {
+        workLoading.value = false
         await nextTick()
+        if (serial !== loadSerial) return
         document.getElementById(`work-task-${targetTask.value}`)?.scrollIntoView({ block: 'center' })
       }
     } else if (page.value === 'reports') {
@@ -759,7 +765,7 @@ onMounted(async () => {
   if (user.value) await loadPage()
 })
 onUnmounted(() => { mobileSidebarQuery.removeEventListener('change', updateSidebarViewport); removeRouteGuard(); window.removeEventListener('beforeunload', beforeUnload); document.removeEventListener('invalid', localizeInvalid, true); document.removeEventListener('input', clearValidation, true); document.removeEventListener('change', clearValidation, true); if (timer) clearTimeout(timer); if (maxWaitTimer) clearTimeout(maxWaitTimer) })
-watch(() => [page.value, route.query.week, route.query.task, route.query.meeting], () => { if (ready.value && user.value) void loadPage() })
+watch(() => [page.value, route.query.week, route.query.task, route.query.meeting, route.query.user_id], () => { if (ready.value && user.value) void loadPage() })
 watch([page, selectedWeek, workMember, canManageOwnWork, futureWork, () => user.value?.id], () => closePlanBoard(false))
 watch(unreadMessages, count => { if (!count) showUnreadReminder.value = false })
 watch(() => user.value && !user.value.must_change_password ? user.value.id : null, (account, _, onCleanup) => {
