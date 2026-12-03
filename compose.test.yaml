@@ -1,4 +1,7 @@
 services:
+  api:
+    environment:
+      DEPLOYMENT_GITLAB_READ_RELAY: ${TEST_DEPLOYMENT_GITLAB_READ_RELAY:-}
   db:
     ports:
       - "127.0.0.1:15433:5432"

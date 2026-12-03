@@ -37,6 +37,12 @@ docker compose -p zhoubao-01a13375-test -f compose.yaml -f compose.test.yaml up 
 
 测试数据库只绑定 `127.0.0.1:15433`。运行后端测试时，将 `.env` 中的数据库密码代入 `TEST_DATABASE_URL=postgresql+psycopg://zhoubao:<密码>@127.0.0.1:15433/zhoubao`，再从 `backend/` 运行 `python -m pytest -q`。浏览器测试前，把相同地址设置为 `DATABASE_URL`，运行 `python -m tests.seed_e2e`；此命令只重置测试数据库并建立三个测试账号。后端测试和浏览器种子程序都会拒绝非测试端口，以避免误清空其他数据库。
 
+测试容器无法直连 GitLab 时，可以在本机通过已授权的 SSH 主机建立回环转发。在本机配置 `TEST_DEPLOYMENT_GITLAB_READ_RELAY=原GitLab地址=转发地址`，例如 `http://gitlab.example.com:9091=http://host.docker.internal:19091`。这个配置随测试 Compose 注入，项目地址和生产配置仍使用原 GitLab 地址。使用 GitLab 查询期间需保持本机转发运行。
+
+```powershell
+ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:19091:gitlab.example.com:9091 已授权的SSH主机
+```
+
 ## 审查项目发版管理
 
 在「审查配置」中给项目选择部署级别和网络。手工录入的项目需补齐 GitLab 实例地址和项目 ID。服务端将实例地址加入 `REVIEW_GITLAB_URLS`，再通过 `DEPLOYMENT_GITLAB_TOKENS` 配置只读 `read_api` 令牌。配置格式见 [.env.example](.env.example)。

@@ -95,3 +95,31 @@ def test_stale_source_blocks_remote_write(repository):
     with pytest.raises(HTTPException, match="提交已更新"):
         gitlab.create_remote_tag(PROJECT, "feature", SOURCE_SHA, "v1.0")
     assert len(calls) == 1 and calls[0][1:3] == ("GET", "read")
+
+
+def test_read_relay_only_routes_the_configured_gitlab_origin(monkeypatch):
+    relay = "http://host.docker.internal:19091"
+    monkeypatch.setenv("DEPLOYMENT_GITLAB_READ_RELAY", f"{BASE}={relay}")
+    seen = []
+
+    class Response:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def read(self):
+            return "[]"
+
+    def open_request(request, timeout):
+        seen.append((request.full_url, request.get_header("Host")))
+        return Response()
+
+    monkeypatch.setattr(gitlab, "build_opener", lambda *_: SimpleNamespace(open=open_request))
+    resource = "/api/v4/projects/42/repository/branches?search=release%2F"
+    gitlab.read_gitlab_json(BASE + resource, "test-read")
+    gitlab.read_gitlab_json("https://other.example.com" + resource, "test-read")
+    assert seen == [(relay + resource, "gitlab.example.com"), ("https://other.example.com" + resource, None)]

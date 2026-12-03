@@ -5,7 +5,7 @@ import re
 from time import sleep
 from typing import Literal
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote, urlencode
+from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from fastapi import HTTPException
@@ -51,7 +51,14 @@ def gitlab_repository(project, *, use_project_url=False):
 
 
 def read_gitlab_json(url, token):
-    with build_opener(NoRedirect()).open(Request(url, headers={"PRIVATE-TOKEN": token}), timeout=10) as response:
+    headers = {"PRIVATE-TOKEN": token}
+    origin, separator, relay = os.getenv("DEPLOYMENT_GITLAB_READ_RELAY", "").partition("=")
+    prefix = origin.rstrip("/") + "/api/v4/"
+    # 专属测试环境可经本机 SSH 转发访问指定实例，项目引用仍使用原始地址。
+    if separator and origin and url.startswith(prefix):
+        headers["Host"] = urlsplit(origin).netloc
+        url = relay.rstrip("/") + url[len(origin.rstrip("/")):]
+    with build_opener(NoRedirect()).open(Request(url, headers=headers), timeout=10) as response:
         return json.load(response), response.headers.get("X-Next-Page")
 
 
