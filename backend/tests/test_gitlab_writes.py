@@ -137,3 +137,35 @@ def test_read_relay_only_routes_the_configured_gitlab_origin(monkeypatch):
     gitlab.read_gitlab_json(BASE + resource, "test-read")
     gitlab.read_gitlab_json("https://other.example.com" + resource, "test-read")
     assert seen == [(relay + resource, "gitlab.example.com"), ("https://other.example.com" + resource, None)]
+
+
+def test_write_relay_is_opt_in_and_preserves_request_method(repository, monkeypatch):
+    relay = "http://host.docker.internal:19091"
+    monkeypatch.setenv("DEPLOYMENT_GITLAB_READ_RELAY", f"{BASE}={relay}")
+    resource = "/api/v4/projects/42/repository/tags"
+    requests = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def read(self):
+            return "{}"
+
+    def open_request(request, timeout):
+        requests.append((request.full_url, request.get_method(), request.get_header("Host"), json.loads(request.data)))
+        return Response()
+
+    monkeypatch.setattr(gitlab, "build_opener", lambda *_: SimpleNamespace(open=open_request))
+    gitlab.gitlab_request(BASE + resource, "write", "POST", tag_name="v1")
+    monkeypatch.setenv("DEPLOYMENT_GITLAB_WRITE_RELAY", f"{BASE}={relay}")
+    gitlab.gitlab_request(BASE + resource, "write", "POST", tag_name="v1")
+    gitlab.gitlab_request("https://other.example.com" + resource, "write", "POST", tag_name="v1")
+    assert requests == [
+        (BASE + resource, "POST", None, {"tag_name": "v1"}),
+        (relay + resource, "POST", "gitlab.example.com", {"tag_name": "v1"}),
+        ("https://other.example.com" + resource, "POST", None, {"tag_name": "v1"}),
+    ]

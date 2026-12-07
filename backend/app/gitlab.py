@@ -54,14 +54,19 @@ def gitlab_repository(project, *, use_project_url=False):
     return f"{base}/api/v4/projects/{identifier}/repository", token
 
 
-def read_gitlab_json(url, token):
-    headers = {"PRIVATE-TOKEN": token}
-    origin, separator, relay = os.getenv("DEPLOYMENT_GITLAB_READ_RELAY", "").partition("=")
+def gitlab_relay_url(url, headers, setting):
+    origin, separator, relay = os.getenv(setting, "").partition("=")
     prefix = origin.rstrip("/") + "/api/v4/"
     # 专属测试环境可经本机 SSH 转发访问指定实例，项目引用仍使用原始地址。
     if separator and origin and url.startswith(prefix):
         headers["Host"] = urlsplit(origin).netloc
         url = relay.rstrip("/") + url[len(origin.rstrip("/")):]
+    return url
+
+
+def read_gitlab_json(url, token):
+    headers = {"PRIVATE-TOKEN": token}
+    url = gitlab_relay_url(url, headers, "DEPLOYMENT_GITLAB_READ_RELAY")
     with build_opener(NoRedirect()).open(Request(url, headers=headers), timeout=10) as response:
         return json.load(response), response.headers.get("X-Next-Page")
 
@@ -114,6 +119,7 @@ def writable_project(project):
 
 def gitlab_request(url, token, method="GET", **payload):
     headers = {"PRIVATE-TOKEN": token, "Content-Type": "application/json"}
+    url = gitlab_relay_url(url, headers, "DEPLOYMENT_GITLAB_WRITE_RELAY")
     body = json.dumps(payload).encode() if method != "GET" else None
     try:
         with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers, method=method), timeout=6) as response:
