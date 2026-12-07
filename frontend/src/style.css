@@ -491,3 +491,21 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{cursor:not-allo
   margin: 0;
   accent-color: #000;
 }
+
+/* 便签页让工作区占满可用高度，页脚随画布贴住窗口底部。 */
+.shell .memo-content { padding-top: 10px; padding-bottom: 0; }
+.memo-content .page-top { flex: none; gap: 8px 16px; padding-bottom: 8px; margin-bottom: 8px; }
+.memo-content .page-top h1 { margin: 2px 0 0; font-size: clamp(24px, 3vw, 36px); }
+.memo-content .top-actions { gap: 8px; align-items: center; }
+#memo-page-actions { display: contents; }
+.memo-content .top-actions button { padding: 7px 10px; }
+.shell .memo-work-area { display: flex; flex-direction: column; padding-bottom: 0; }
+@media(max-width:800px) {
+  .memo-content .page-top:not(.page-top-collapsed) { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .memo-content .top-actions { justify-content: flex-end; }
+}
+@media(max-width:480px) {
+  .memo-content .top-actions { gap: 5px; }
+  .memo-content .top-actions button { flex: none; padding: 5px 7px; font-size: 12px; white-space: nowrap; }
+  .memo-content .top-actions .memo-notification-action { margin-inline-end: auto; }
+}

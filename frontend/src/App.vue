@@ -886,7 +886,7 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
         </div>
       </div>
     </aside>
-    <main class="content" :style="{ '--task-font-size': `${taskFontSize}px` }"><div class="page-top" :class="{ 'report-top': page === 'reports' || (page === 'work' && isAdmin) || (isAdmin && (page === 'task-board' || deploymentSection === 'memos')), 'page-top-collapsed': pageTopCollapsed }">
+    <main class="content" :class="{ 'memo-content': page === 'memos' }" :style="{ '--task-font-size': `${taskFontSize}px` }"><div class="page-top" :class="{ 'report-top': page === 'reports' || (page === 'work' && isAdmin) || (isAdmin && (page === 'task-board' || deploymentSection === 'memos')), 'page-top-collapsed': pageTopCollapsed }">
       <div class="page-top-leading">
         <button class="icon-btn page-top-toggle" type="button" :aria-label="pageTopCollapsed ? '展开页头' : '收起页头'" :title="pageTopCollapsed ? '展开页头' : '收起页头'" :aria-expanded="!pageTopCollapsed" aria-controls="page-top-details" @click="pageTopCollapsed = !pageTopCollapsed">
           <span aria-hidden="true">{{ pageTopCollapsed ? '↓' : '↑' }}</span>
@@ -930,6 +930,7 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
           </template>
         </template>
         <div v-if="deploymentSection" id="deployment-page-actions"></div>
+        <div v-if="page === 'memos'" id="memo-page-actions"></div>
         <button v-if="!user.must_change_password" class="secondary-button" type="button" @click="navigate('messages')">消息中心<span v-if="unreadMessages" class="unread-count" :aria-label="`未读 ${unreadMessages} 条`">{{ unreadMessages > 99 ? '99+' : unreadMessages }}</span></button>
         <button v-if="page === 'review-records'" class="primary-button" type="button" @click="summaryRequest++">审查总结</button>
       </div>
@@ -940,7 +941,7 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
         <button v-for="member in sidebarMembers" :key="member.id" type="button" role="tab" :aria-selected="(sidebarMember ?? user.id) === member.id" :class="{ selected: (sidebarMember ?? user.id) === member.id }" @click="sidebarMember = member.id">{{ member.name }}<small v-if="member.id === user.id">（本人）</small><small v-else-if="!member.is_active">（已停用）</small></button>
       </div>
       <div v-if="page === 'reports' && tabs.length" class="tabs" role="tablist" aria-label="成员"><button v-for="tab in tabs" :key="tab.id" type="button" role="tab" draggable="true" title="拖动调整成员顺序" :aria-selected="activeTab === tab.id" :class="{ selected: activeTab === tab.id, dragging: draggedReportTabId === tab.id }" @click="chooseTab(tab.id)" @dragstart="startReportTabDrag($event, tab.id)" @dragover="allowReportTabDrop" @drop="dropReportTab($event, tab.id)" @dragend="draggedReportTabId = null">{{ tab.name }}<small v-if="tab.is_deleted">（已删除）</small><small v-else-if="!tab.is_active">（已停用）</small></button></div></div>
-      <div class="work-area" :class="{ 'review-work-area': page === 'review-records', 'board-work-area': page === 'task-board', 'plan-work-area': planBoardOpen, 'deployment-overview-work-area': deploymentSection === 'overview' }"><p v-if="notice" class="message" :class="{ error: saveStatus === 'failed' || saveStatus === 'conflict' }" role="alert">{{ notice }}</p>
+      <div class="work-area" :class="{ 'review-work-area': page === 'review-records', 'board-work-area': page === 'task-board', 'memo-work-area': page === 'memos', 'plan-work-area': planBoardOpen, 'deployment-overview-work-area': deploymentSection === 'overview' }"><p v-if="notice" class="message" :class="{ error: saveStatus === 'failed' || saveStatus === 'conflict' }" role="alert">{{ notice }}</p>
       <p v-if="messageJumpNotice" class="message error" role="alert">{{ messageJumpNotice }}</p>
       <ReviewConfig v-if="page === 'review-config' && isAdmin" :key="user.id" :account-id="user.id" />
       <Deployments v-else-if="deploymentSection" :key="`${user.id}-${deploymentSection === 'memos' ? sidebarMember : ''}`" :admin="isAdmin" :section="deploymentSection" :member-id="deploymentSection === 'memos' ? sidebarMember : null" :read-only-memos="isAdmin && sidebarMember !== null && sidebarMember !== user.id" />

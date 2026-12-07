@@ -388,22 +388,17 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
 
 <template>
   <section class="memo-wall" aria-label="个人标签墙">
-    <header class="memo-header">
-      <div>
-        <h2>我的标签墙</h2>
-        <p>{{ notes.length }} 张标签 <span v-if="pending.length" class="memo-due">· {{ pending.length }} 张待确认</span></p>
-      </div>
-      <div class="memo-actions">
-        <button v-if="notificationPermission === 'default'" type="button" @click="$emit('enableNotifications')">开启桌面通知</button>
-        <button type="button" :disabled="busy || !notes.length" @click="tidy">一键整理</button>
-        <button type="button" class="memo-primary" :disabled="loading || busy" @click="openEditor()">＋ 新建标签</button>
-      </div>
-    </header>
-    <div v-if="pending.length" class="memo-pending" aria-label="待确认提醒">
-      <button v-for="note in pending" :key="note.id" type="button" @click="focus(note.id)">● {{ note.content.slice(0, 24) }}</button>
-    </div>
+    <Teleport defer to="#memo-page-actions">
+      <button v-if="notificationPermission === 'default'" class="secondary-button memo-notification-action"
+        type="button" @click="$emit('enableNotifications')">开启桌面通知</button>
+      <button class="secondary-button" type="button" :disabled="busy || !notes.length" @click="tidy">一键整理</button>
+      <button class="primary-button" type="button" :disabled="loading || busy" @click="openEditor()">＋ 新建标签</button>
+    </Teleport>
     <div class="memo-frame">
       <div ref="board" class="memo-canvas" tabindex="0" aria-label="可缩放和平移的备忘画布" @contextmenu.prevent></div>
+      <div v-if="pending.length" class="memo-pending" aria-label="待确认提醒">
+        <button v-for="note in pending" :key="note.id" type="button" @click="focus(note.id)">● {{ note.content.slice(0, 24) }}</button>
+      </div>
       <div v-if="menu" ref="menuElement" class="memo-context" role="group" aria-label="便签右键菜单"
         :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @contextmenu.prevent>
         <button type="button" @click="menuAction('edit')">编辑便签</button>
@@ -420,14 +415,14 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
         <button type="button" aria-label="放大画布" @click="app?.tree.zoom('in')">＋</button>
       </div>
     </div>
+    <p v-if="error" class="memo-error" role="alert">{{ error }}</p>
     <footer class="memo-footer">
-      <p>拖动空白处平移 · Ctrl / ⌘ + 滚轮缩放 · 拖拽四角缩放标签、顶部圆点旋转 · 右键操作 · Delete / Backspace 删除所选 · Ctrl / ⌘ + Z 撤销、Y 重做</p>
+      <p>拖动空白处平移 · Ctrl / ⌘ + 滚轮缩放 · 右键操作 · Ctrl / ⌘ + Z / Y 撤销和重做</p>
       <div v-if="selected" class="memo-actions">
         <button type="button" :disabled="busy" @click="openEditor(selected)">编辑标签</button>
         <button v-if="due(selected)" class="memo-primary" type="button" :disabled="busy" @click="confirm(selected)">确认提醒</button>
       </div>
     </footer>
-    <p v-if="error" class="memo-error" role="alert">{{ error }}</p>
 
     <dialog ref="dialog" class="memo-dialog" aria-labelledby="memo-editor-title" @cancel="error = ''">
       <form @submit.prevent="saveNote">
@@ -465,19 +460,19 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
 </template>
 
 <style scoped>
-.memo-wall { --ink: #262e26; --paper: #fcfbf6; --line: #dbdfd1; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
-.memo-header, .memo-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px 22px; }
-.memo-header h2 { margin: 0 0 4px; font-size: 24px; letter-spacing: -.035em; }
-.memo-header p, .memo-footer p, .memo-empty p { margin: 0; color: #566052; font-size: 13px; }
-.memo-due, .memo-error { color: #953b31; }
+.memo-wall { flex: 1; min-height: 0; display: flex; flex-direction: column; --ink: #262e26; --paper: #fcfbf6; --line: #dbdfd1; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+.memo-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; min-height: 34px; gap: 4px 12px; padding: 4px 10px; }
+.memo-footer p, .memo-empty p { margin: 0; color: #566052; font-size: 13px; }
+.memo-footer p { font-size: 11px; }
+.memo-error { color: #953b31; }
 .memo-wall button { min-height: 36px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fffefa; color: var(--ink); font-weight: 600; cursor: pointer; }
 .memo-wall button:hover:not(:disabled) { border-color: #688373; }
 .memo-wall button:disabled { opacity: .55; cursor: default; }
 .memo-wall .memo-primary { background: #315949; border-color: #315949; color: white; }
 .memo-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.memo-pending { display: flex; gap: 8px; padding: 0 22px 12px; overflow: auto; }
-.memo-pending button { color: #8f3b32; background: #fbece3; white-space: nowrap; }
-.memo-frame { position: relative; min-height: 440px; height: min(53vh, 760px); isolation: isolate; border-block: 1px solid var(--line); background: radial-gradient(circle at 1px 1px, #bbc7b8 1px, transparent 1.2px) 8px 8px / 20px 20px, #eef1e8; }
+.memo-pending { position: absolute; z-index: 1; top: 10px; left: 10px; right: 10px; width: max-content; max-width: calc(100% - 20px); display: flex; gap: 6px; overflow-x: auto; }
+.memo-pending button { flex: none; min-height: 28px; padding: 3px 8px; font-size: 12px; color: #8f3b32; background: #fbece3; white-space: nowrap; }
+.memo-frame { position: relative; flex: 1; min-height: 0; isolation: isolate; border-bottom: 1px solid var(--line); background: radial-gradient(circle at 1px 1px, #bbc7b8 1px, transparent 1.2px) 8px 8px / 20px 20px, #eef1e8; }
 .memo-canvas { position: absolute; inset: 0; touch-action: none; }
 .memo-empty { position: absolute; top: 50%; left: 50%; width: min(83%, 390px); transform: translate(-50%, -50%); text-align: center; background: #f8faf3; border: 1px dashed #9fad99; border-radius: 16px; padding: 36px 24px; }
 .memo-empty strong { display: block; margin-bottom: 5px; font-size: 21px; }
@@ -503,5 +498,5 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
 .memo-reminder-relative :is(input, select) { min-width: 0; box-sizing: border-box; }
 .memo-dialog .memo-actions { justify-content: flex-end; }
 .memo-dialog .memo-delete { margin-right: auto; color: #953b31; }
-@media (max-width: 640px) { .memo-header, .memo-footer { padding-inline: 12px; } .memo-frame { min-height: 340px; } }
+.memo-footer button { min-height: 26px; padding: 3px 8px; font-size: 12px; }
 </style>
