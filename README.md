@@ -47,7 +47,7 @@ ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:19091:gitlab.example.com:9091 �
 
 在「审查配置」中给项目选择部署级别和网络。手工录入的项目需补齐 GitLab 实例地址和项目 ID。服务端将实例地址加入 `REVIEW_GITLAB_URLS`，再通过 `DEPLOYMENT_GITLAB_TOKENS` 配置只读 `read_api` 令牌。配置格式见 [.env.example](.env.example)。
 
-新增发版计划时，管理员可在表单中合并远程分支或从所选分支的提交创建标签，操作立即写入 GitLab。每个项目在 `DEPLOYMENT_GITLAB_WRITE_TOKENS` 中单独配置具有 `api` 权限的令牌，键为 GitLab 实例地址加 `/` 和项目 ID。令牌账号需有目标分支合并及创建标签的权限，并遵守 GitLab 的保护规则、审批和流水线要求。
+新增发版计划时，管理员可在表单中合并远程分支或从所选分支的提交创建标签，操作立即写入 GitLab。在 `DEPLOYMENT_GITLAB_WRITE_TOKENS` 中以 GitLab 实例地址为键配置具有 `api` 权限的共享令牌。同一实例中未配置专用令牌的项目共用该令牌。以实例地址加 `/` 和项目 ID 为键的项目专用令牌优先。令牌账号需有目标项目的分支合并及创建标签权限，并遵守 GitLab 的保护规则、审批和流水线要求。
 
 生产环境将上述配置保存为 `fernet:…` 密文，解密密钥嵌入环境专用 API 镜像的 `app/gitlab_credentials.py`。共享 Git 源码中的 `EMBEDDED_KEY` 保持为空。更换生产 API 镜像时，需在生产主机复用同一密钥，或同时重新加密配置并验证 GitLab 接口。测试和生产分别构建，不共用密钥。包含密钥的镜像和部署源码应按敏感凭据管理。
 

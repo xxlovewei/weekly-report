@@ -20,12 +20,16 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def gitlab_token(setting, key):
+def gitlab_token(setting, *keys):
     try:
-        token = load_token_map(setting).get(key)
+        tokens = load_token_map(setting)
     except CredentialError as error:
         raise HTTPException(503, str(error)) from None
-    return token if isinstance(token, str) and token.strip() else None
+    for key in keys:
+        token = tokens.get(key)
+        if isinstance(token, str) and token.strip():
+            return token
+    return None
 
 
 def gitlab_repository(project, *, use_project_url=False):
@@ -100,10 +104,11 @@ def ref_json(project, kind: RefKind, data):
 
 def writable_project(project):
     repository, _ = gitlab_repository(project)
-    # 写凭据按项目授权，引用查询继续使用原来的只读凭据。
-    token = gitlab_token("DEPLOYMENT_GITLAB_WRITE_TOKENS", f"{project.gitlab_url}/{project.gitlab_id}")
+    # 优先使用项目专用令牌，同一实例的其余项目可共享实例级令牌。
+    base = project.gitlab_url
+    token = gitlab_token("DEPLOYMENT_GITLAB_WRITE_TOKENS", f"{base}/{project.gitlab_id}", base)
     if not token:
-        raise HTTPException(503, "管理员尚未配置此项目的 GitLab 写入凭据")
+        raise HTTPException(503, "管理员尚未配置此项目或 GitLab 实例的写入凭据")
     return repository.removesuffix("/repository"), token
 
 

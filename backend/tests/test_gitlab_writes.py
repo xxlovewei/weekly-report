@@ -97,6 +97,20 @@ def test_stale_source_blocks_remote_write(repository):
     assert len(calls) == 1 and calls[0][1:3] == ("GET", "read")
 
 
+def test_instance_write_token_is_shared_within_the_configured_instance(repository, monkeypatch):
+    other_base = "https://other.example.com"
+    other_instance = SimpleNamespace(gitlab_url=other_base, gitlab_id=43, url=f"{other_base}/team/app")
+    shared_project = SimpleNamespace(gitlab_url=BASE, gitlab_id=43, url=f"{BASE}/team/other")
+    monkeypatch.setenv("REVIEW_GITLAB_URLS", f"{BASE},{other_base}")
+    monkeypatch.setenv("DEPLOYMENT_GITLAB_TOKENS", json.dumps({BASE: "read", other_base: "other-read"}))
+    monkeypatch.setenv("DEPLOYMENT_GITLAB_WRITE_TOKENS", json.dumps({BASE: "shared", f"{BASE}/42": "write"}))
+
+    assert gitlab.writable_project(PROJECT)[1] == "write"
+    assert gitlab.writable_project(shared_project) == (f"{BASE}/api/v4/projects/43", "shared")
+    with pytest.raises(HTTPException, match="尚未配置.*写入凭据"):
+        gitlab.writable_project(other_instance)
+
+
 def test_read_relay_only_routes_the_configured_gitlab_origin(monkeypatch):
     relay = "http://host.docker.internal:19091"
     monkeypatch.setenv("DEPLOYMENT_GITLAB_READ_RELAY", f"{BASE}={relay}")
