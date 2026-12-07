@@ -220,7 +220,7 @@ test('移动端不消耗首次机会，桌面跳过后只对新账号显示', as
   const tour = page.locator('.driver-popover')
   await expect(page.getByRole('button', { name: '打开或关闭导航' })).toBeVisible()
   await expect(tour).toHaveCount(0)
-  const reportActions = page.locator('.report-top .top-actions')
+  const reportActions = page.locator('.page-top .top-actions')
   const meetingShortcut = reportActions.getByRole('button', { name: '新增会议记录' })
   await expect(meetingShortcut).toHaveClass(/primary-button/)
   await meetingShortcut.click()

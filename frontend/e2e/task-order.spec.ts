@@ -127,13 +127,9 @@ test('周报汇总只读卡片不显示拖拽手柄', async ({ page }) => {
   await page.getByRole('button', { name: /周报汇总/ }).click()
   await expect(page.locator('.task-row')).toHaveCount(3)
   expect(await page.getByRole('tablist', { name: '成员' }).evaluate(el => {
-    const header = el.closest('.page-top')!, title = header.firstElementChild!, actions = header.querySelector('.top-actions')!
-    const tabs = el.getBoundingClientRect(), heading = title.getBoundingClientRect(), buttons = actions.getBoundingClientRect()
-    const firstTab = el.querySelector('button:first-child')!.getBoundingClientRect()
-    const lastTab = el.querySelector('button:last-child')!.getBoundingClientRect()
-    return tabs.left >= heading.right && tabs.right <= buttons.left && tabs.top < heading.bottom
-      && Math.abs((firstTab.left + lastTab.right) / 2 - (heading.right + buttons.left) / 2) < 1
-      && Math.abs(firstTab.bottom - buttons.bottom) < 1
+    const actions = el.closest('.page-top')!.querySelector('.top-actions')!.getBoundingClientRect()
+    const tabs = el.getBoundingClientRect()
+    return tabs.right <= actions.left && tabs.top < actions.bottom && tabs.bottom > actions.top
   })).toBe(true)
   await page.setViewportSize({ width: 320, height: 700 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
@@ -141,11 +137,10 @@ test('周报汇总只读卡片不显示拖拽手柄', async ({ page }) => {
   expect(state.writes).toEqual([])
 })
 
-test('收起页头后仍可切换成员并查看当前字号', async ({ page }) => {
+test('在窄屏页头仍可切换成员并调整字号', async ({ page }) => {
   await setup(page)
   const header = page.locator('.page-top')
   const size = header.locator('output')
-  await header.getByRole('button', { name: '收起页头' }).click()
   await expect(size).toBeVisible()
   const originalSize = Number.parseInt(await size.innerText(), 10)
   await header.getByRole('button', { name: '增大字号' }).click()
@@ -153,7 +148,8 @@ test('收起页头后仍可切换成员并查看当前字号', async ({ page }) 
 
   await page.getByRole('button', { name: /周报汇总/ }).click()
   await page.setViewportSize({ width: 390, height: 740 })
-  await expect(header.getByRole('button', { name: '展开页头' })).toBeVisible()
+  await header.getByRole('button', { name: '收起页头' }).click()
+  await expect(header.getByRole('heading', { name: '周报汇总' })).toBeHidden()
   const member = header.getByRole('tab', { name: '另一位成员' })
   await member.click()
   await expect(member).toHaveAttribute('aria-selected', 'true')

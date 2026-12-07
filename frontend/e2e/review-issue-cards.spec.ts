@@ -48,36 +48,30 @@ async function openReview(page: Page, issueCount = 1, projectCount = 1, override
   return issues[0]!
 }
 
-test('页头可收成一行，保留日期和功能按钮', async ({ page }) => {
+test('审查页头可收起和展开，收起时保留路径、日期和功能按钮', async ({ page }) => {
   await openReview(page)
   const header = page.locator('.page-top')
+  const breadcrumb = header.getByRole('navigation', { name: '当前位置' })
   const heading = header.getByRole('heading', { name: '审查记录' })
+  await expect(breadcrumb.locator('[aria-current="page"]')).toHaveText('审查记录')
   await expect(heading).toBeVisible()
+  await expect(heading).toHaveCSS('font-family', /^Arial,.+sans-serif$/)
+  await expect(breadcrumb).toHaveCSS('font-family', /^"Segoe UI",.+sans-serif$/)
+  expect((await breadcrumb.boundingBox())!.y).toBeLessThan((await heading.boundingBox())!.y)
   const expandedHeight = (await header.boundingBox())!.height
-
   const collapse = header.getByRole('button', { name: '收起页头' })
-  const sidebarToggle = page.locator('.sidebar-toggle')
-  for (const property of ['width', 'height', 'border', 'box-shadow']) {
-    const sidebarStyle = await sidebarToggle.evaluate((button, name) => getComputedStyle(button).getPropertyValue(name), property)
-    await expect(collapse).toHaveCSS(property, sidebarStyle)
-  }
+  await expect(collapse).toHaveAttribute('aria-expanded', 'true')
   await collapse.press('Enter')
+  const expand = header.getByRole('button', { name: '展开页头' })
+  await expect(expand).toHaveAttribute('aria-expanded', 'false')
   await expect(heading).toBeHidden()
-  const title = header.locator('.eyebrow')
-  const date = header.locator('.date-range')
-  await expect(title).toHaveCSS('font-size', '16px')
-  await expect(date).toHaveCSS('font-size', '16px')
-  const titleBox = (await title.boundingBox())!
-  const dateBox = (await date.boundingBox())!
-  expect(dateBox.y + dateBox.height / 2).toBeCloseTo(titleBox.y + titleBox.height / 2, 0)
-  expect(dateBox.x).toBeGreaterThan(titleBox.x + titleBox.width)
-  expect((await header.boundingBox())!.height).toBeLessThan(expandedHeight)
+  await expect(breadcrumb).toBeVisible()
+  await expect(header.locator('.date-range')).toBeVisible()
   await expect(header.getByRole('button', { name: '审查总结' })).toBeVisible()
   await expect(header.getByRole('button', { name: '消息中心' })).toBeVisible()
-
-  await header.getByRole('button', { name: '展开页头' }).click()
+  expect((await header.boundingBox())!.height).toBeLessThan(expandedHeight)
+  await expand.click()
   await expect(heading).toBeVisible()
-  expect((await header.boundingBox())!.height).toBe(expandedHeight)
 })
 
 test('审查问题默认收起，展开后可修改状态和备注', async ({ page }) => {

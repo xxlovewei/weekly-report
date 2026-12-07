@@ -30,10 +30,13 @@ const mobileSidebarQuery = window.matchMedia('(max-width: 800px)')
 const desktopSidebar = ref(!mobileSidebarQuery.matches), sidebarCollapsed = ref(false)
 const compactSidebar = computed(() => desktopSidebar.value && sidebarCollapsed.value)
 const deploymentMenuOpen = ref(false)
-const deploymentSection = computed(() => deploymentSections.find(section => section.name === route.name)?.id)
+const compactDeploymentMenuOpen = ref(false)
+const deploymentSubmenuOpen = computed(() => compactSidebar.value ? compactDeploymentMenuOpen.value : deploymentMenuOpen.value)
+const activeDeploymentSection = computed(() => deploymentSections.find(section => section.name === route.name))
+const deploymentSection = computed(() => activeDeploymentSection.value?.id)
 watch(deploymentSection, section => { if (section) deploymentMenuOpen.value = true }, { immediate: true })
 function toggleDeploymentMenu() {
-  if (compactSidebar.value) { sidebarCollapsed.value = false; deploymentMenuOpen.value = true }
+  if (compactSidebar.value) compactDeploymentMenuOpen.value = !compactDeploymentMenuOpen.value
   else deploymentMenuOpen.value = !deploymentMenuOpen.value
 }
 function updateSidebarViewport(event: MediaQueryListEvent) { desktopSidebar.value = !event.matches }
@@ -218,8 +221,9 @@ const reportExportOpen = ref(false), reportExporting = ref(false), reportExportE
 const reportExportStart = ref(''), reportExportEnd = ref('')
 const reportExportStartInput = ref<HTMLInputElement | null>(null)
 const page = computed(() => deploymentSection.value ? 'deployments' : String(route.name || 'work'))
-// 页内导航共用页头的折叠状态，刷新后默认展开。
+const showWeekRange = computed(() => page.value === 'work' || page.value === 'reports')
 const pageTopCollapsed = ref(false)
+// 页内导航共用页头的折叠状态，刷新后默认展开。
 const sidebarTourAccount = computed(() =>
   ready.value && desktopSidebar.value && !user.value?.must_change_password && (page.value === 'work' || page.value === 'reports')
     ? user.value?.id : undefined,
@@ -852,18 +856,21 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
           <template v-for="item in visibleNavItems" :key="item.name">
           <button :data-sidebar-tour="item.name" class="sidebar-link" type="button" :class="{ active: page === item.name }"
             :aria-current="page === item.name && item.name !== 'deployments' ? 'page' : undefined" :aria-label="item.label" :title="compactSidebar ? item.label : undefined"
-            :aria-expanded="item.name === 'deployments' ? deploymentMenuOpen && !compactSidebar : undefined"
-            :aria-controls="item.name === 'deployments' && !compactSidebar ? 'deployment-submenu' : undefined"
+            :aria-expanded="item.name === 'deployments' ? deploymentSubmenuOpen : undefined"
+            :aria-controls="item.name === 'deployments' ? 'deployment-submenu' : undefined"
             @click="item.name === 'deployments' ? toggleDeploymentMenu() : navigate(item.name)">
             <svg class="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="item.icon" /></svg>
             <span v-if="!compactSidebar">{{ item.label }}</span>
-            <span v-if="item.name === 'deployments' && !compactSidebar" class="sidebar-disclosure" aria-hidden="true">{{ deploymentMenuOpen ? '▾' : '▸' }}</span>
+            <span v-if="item.name === 'deployments'" class="sidebar-disclosure" aria-hidden="true">{{ deploymentSubmenuOpen ? '▾' : '▸' }}</span>
           </button>
-          <div v-if="item.name === 'deployments' && !compactSidebar" v-show="deploymentMenuOpen" id="deployment-submenu" class="sidebar-submenu">
+          <div v-if="item.name === 'deployments'" v-show="deploymentSubmenuOpen" id="deployment-submenu" class="sidebar-submenu">
             <button v-for="section in deploymentSections" :key="section.id" type="button" class="sidebar-link"
               :class="{ active: page === 'deployments' && deploymentSection === section.id }"
               :aria-current="page === 'deployments' && deploymentSection === section.id ? 'page' : undefined"
-              @click="navigate(section.name)">{{ section.label }}</button>
+              :aria-label="section.label" :title="compactSidebar ? section.label : undefined" @click="navigate(section.name)">
+              <svg v-if="compactSidebar" class="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="section.icon" /></svg>
+              <span v-else>{{ section.label }}</span>
+            </button>
           </div>
           </template>
         </nav>
@@ -886,13 +893,28 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
         </div>
       </div>
     </aside>
-    <main class="content" :class="{ 'memo-content': page === 'memos' }" :style="{ '--task-font-size': `${taskFontSize}px` }"><div class="page-top" :class="{ 'report-top': page === 'reports' || (page === 'work' && isAdmin) || (isAdmin && (page === 'task-board' || deploymentSection === 'memos')), 'page-top-collapsed': pageTopCollapsed }">
-      <div class="page-top-leading">
-        <button class="icon-btn page-top-toggle" type="button" :aria-label="pageTopCollapsed ? '展开页头' : '收起页头'" :title="pageTopCollapsed ? '展开页头' : '收起页头'" :aria-expanded="!pageTopCollapsed" aria-controls="page-top-details" @click="pageTopCollapsed = !pageTopCollapsed">
-          <span aria-hidden="true">{{ pageTopCollapsed ? '↓' : '↑' }}</span>
-        </button>
+    <main class="content" :class="{ 'memo-content': page === 'memos' }" :style="{ '--task-font-size': `${taskFontSize}px` }">
+      <header class="page-top" :class="{ 'page-top-collapsed': pageTopCollapsed, 'page-top-week': showWeekRange }">
+        <div class="page-top-location">
+          <button class="icon-btn page-top-toggle" type="button"
+            :aria-label="pageTopCollapsed ? '展开页头' : '收起页头'" :title="pageTopCollapsed ? '展开页头' : '收起页头'"
+            :aria-expanded="!pageTopCollapsed" aria-controls="page-top-details" @click="pageTopCollapsed = !pageTopCollapsed">
+            <span aria-hidden="true">{{ pageTopCollapsed ? '↓' : '↑' }}</span>
+          </button>
+          <div class="page-top-path">
+            <nav class="page-breadcrumb" aria-label="当前位置">
+              <span>周报系统</span>
+              <span aria-hidden="true">/</span>
+              <span :aria-current="activeDeploymentSection ? undefined : 'page'">{{ title }}</span>
+              <template v-if="activeDeploymentSection">
+                <span aria-hidden="true">/</span>
+                <span aria-current="page">{{ activeDeploymentSection.label }}</span>
+              </template>
+            </nav>
+            <p v-if="showWeekRange" class="date-range">{{ selectedWeek }} 至 {{ addDays(selectedWeek, 6) }}</p>
+          </div>
+        </div>
         <div class="page-top-text">
-          <span class="eyebrow">周报系统 / {{ title }}</span>
           <div v-show="!pageTopCollapsed" id="page-top-details" :class="{ 'message-heading': page === 'messages' }">
             <h1>{{ title }}</h1>
             <template v-if="page === 'messages'">
@@ -902,45 +924,47 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
               <small v-else>当前浏览器环境仅支持站内消息。</small>
             </template>
           </div>
-          <p v-if="page === 'work' || page === 'reports'" class="date-range">{{ selectedWeek }} 至 {{ new Date(new Date(`${selectedWeek}T12:00:00Z`).getTime() + 6 * 86400000).toISOString().slice(0,10) }}</p>
-          <p v-else-if="page === 'review-records'" class="date-range">{{ reviewDay }}</p>
+          <p v-if="page === 'review-records'" class="date-range">{{ reviewDay }}</p>
         </div>
-      </div>
-      <div class="top-actions">
-        <button v-if="pageTopCollapsed && page === 'messages' && notificationPermission === 'default'" class="mini-button" type="button" :disabled="requestingPermission" @click="enableNotifications">开启桌面通知</button>
-        <template v-if="page === 'work' || page === 'reports'">
-          <div class="font-size-controls" role="group" aria-label="填写和选择项字号">
-            <button class="mini-button" type="button" aria-label="缩小字号" title="缩小字号" :disabled="taskFontSize <= 12" @click="adjustTaskFontSize(-1)">A−</button>
-            <output aria-live="polite">{{ taskFontSize }}px</output>
-            <button class="mini-button" type="button" aria-label="增大字号" title="增大字号" :disabled="taskFontSize >= 20" @click="adjustTaskFontSize(1)">A+</button>
+        <div class="page-top-tools">
+          <div v-if="page === 'work' && isAdmin && workMembers.length" class="tabs page-top-members" role="tablist" aria-label="任务明细成员">
+            <button v-for="member in workMembers" :key="member.id" type="button" role="tab" :disabled="workLoading" :aria-selected="(workMember ?? user.id) === member.id" :class="{ selected: (workMember ?? user.id) === member.id }" @click="chooseWorkMember(member.id)">{{ member.name }}<small v-if="member.id === user.id">（本人）</small><small v-else-if="!member.is_active">（已停用）</small></button>
           </div>
-          <template v-if="page === 'work'">
-            <button v-if="canManageOwnWork && selectedWeek === currentWorkWeek" class="secondary-button" type="button" :disabled="mutating" @click="selectWeek(addDays(currentWorkWeek, 7))">填写下周计划</button>
-            <button v-if="canManageOwnWork && !workReadonly && (futureWork || selectedWeek === currentWorkWeek)" class="secondary-button" type="button" :disabled="mutating" @click="addInProgress">↖ {{ futureWork ? '复制进行中的任务' : '添加进行中的任务' }}</button>
-            <button v-if="canManageOwnWork && futureWork" ref="planBoardTrigger" class="primary-button" type="button"
-              :disabled="mutating && !planBoardOpen" :aria-expanded="planBoardOpen" aria-controls="plan-task-board"
-              @click="planBoardOpen ? closePlanBoard() : planBoardOpen = true">＋ 新增任务计划</button>
-            <button v-else-if="canManageOwnWork && selectedWeek === currentWorkWeek" class="primary-button" type="button" :disabled="mutating" @click="addTask">＋ 新增任务</button>
-          </template>
-          <template v-else>
-            <button class="primary-button" type="button" :disabled="reportExporting" @click="openReportExport">⇩ 导出Excel</button>
-            <button class="primary-button" data-sidebar-tour="meeting-shortcut" type="button" :disabled="todayWeeklyMeetingLoading" @click="openMeeting(todayWeeklyMeeting)">
-              <span aria-hidden="true">{{ todayWeeklyMeeting ? '✎' : '＋' }}</span> {{ meetingActionLabel }}
-            </button>
-          </template>
-        </template>
-        <div v-if="deploymentSection" id="deployment-page-actions"></div>
-        <div v-if="page === 'memos'" id="memo-page-actions"></div>
-        <button v-if="!user.must_change_password" class="secondary-button" type="button" @click="navigate('messages')">消息中心<span v-if="unreadMessages" class="unread-count" :aria-label="`未读 ${unreadMessages} 条`">{{ unreadMessages > 99 ? '99+' : unreadMessages }}</span></button>
-        <button v-if="page === 'review-records'" class="primary-button" type="button" @click="summaryRequest++">审查总结</button>
-      </div>
-      <div v-if="page === 'work' && isAdmin && workMembers.length" class="tabs work-member-tabs" role="tablist" aria-label="任务明细成员">
-        <button v-for="member in workMembers" :key="member.id" type="button" role="tab" :disabled="workLoading" :aria-selected="(workMember ?? user.id) === member.id" :class="{ selected: (workMember ?? user.id) === member.id }" @click="chooseWorkMember(member.id)">{{ member.name }}<small v-if="member.id === user.id">（本人）</small><small v-else-if="!member.is_active">（已停用）</small></button>
-      </div>
-      <div v-if="isAdmin && (page === 'task-board' || deploymentSection === 'memos') && sidebarMembers.length" class="tabs" role="tablist" :aria-label="page === 'task-board' ? '任务看板成员' : '发版备忘成员'">
-        <button v-for="member in sidebarMembers" :key="member.id" type="button" role="tab" :aria-selected="(sidebarMember ?? user.id) === member.id" :class="{ selected: (sidebarMember ?? user.id) === member.id }" @click="sidebarMember = member.id">{{ member.name }}<small v-if="member.id === user.id">（本人）</small><small v-else-if="!member.is_active">（已停用）</small></button>
-      </div>
-      <div v-if="page === 'reports' && tabs.length" class="tabs" role="tablist" aria-label="成员"><button v-for="tab in tabs" :key="tab.id" type="button" role="tab" draggable="true" title="拖动调整成员顺序" :aria-selected="activeTab === tab.id" :class="{ selected: activeTab === tab.id, dragging: draggedReportTabId === tab.id }" @click="chooseTab(tab.id)" @dragstart="startReportTabDrag($event, tab.id)" @dragover="allowReportTabDrop" @drop="dropReportTab($event, tab.id)" @dragend="draggedReportTabId = null">{{ tab.name }}<small v-if="tab.is_deleted">（已删除）</small><small v-else-if="!tab.is_active">（已停用）</small></button></div></div>
+          <div v-if="isAdmin && (page === 'task-board' || deploymentSection === 'memos') && sidebarMembers.length" class="tabs page-top-members" role="tablist" :aria-label="page === 'task-board' ? '任务看板成员' : '发版备忘成员'">
+            <button v-for="member in sidebarMembers" :key="member.id" type="button" role="tab" :aria-selected="(sidebarMember ?? user.id) === member.id" :class="{ selected: (sidebarMember ?? user.id) === member.id }" @click="sidebarMember = member.id">{{ member.name }}<small v-if="member.id === user.id">（本人）</small><small v-else-if="!member.is_active">（已停用）</small></button>
+          </div>
+          <div v-if="page === 'reports' && tabs.length" class="tabs page-top-members" role="tablist" aria-label="成员"><button v-for="tab in tabs" :key="tab.id" type="button" role="tab" draggable="true" title="拖动调整成员顺序" :aria-selected="activeTab === tab.id" :class="{ selected: activeTab === tab.id, dragging: draggedReportTabId === tab.id }" @click="chooseTab(tab.id)" @dragstart="startReportTabDrag($event, tab.id)" @dragover="allowReportTabDrop" @drop="dropReportTab($event, tab.id)" @dragend="draggedReportTabId = null">{{ tab.name }}<small v-if="tab.is_deleted">（已删除）</small><small v-else-if="!tab.is_active">（已停用）</small></button></div>
+          <div class="top-actions">
+            <button v-if="pageTopCollapsed && page === 'messages' && notificationPermission === 'default'" class="mini-button" type="button"
+              :disabled="requestingPermission" @click="enableNotifications">开启桌面通知</button>
+            <template v-if="page === 'work' || page === 'reports'">
+              <div class="font-size-controls" role="group" aria-label="填写和选择项字号">
+                <button class="mini-button" type="button" aria-label="缩小字号" title="缩小字号" :disabled="taskFontSize <= 12" @click="adjustTaskFontSize(-1)">A−</button>
+                <output aria-live="polite">{{ taskFontSize }}px</output>
+                <button class="mini-button" type="button" aria-label="增大字号" title="增大字号" :disabled="taskFontSize >= 20" @click="adjustTaskFontSize(1)">A+</button>
+              </div>
+              <template v-if="page === 'work'">
+                <button v-if="canManageOwnWork && selectedWeek === currentWorkWeek" class="secondary-button" type="button" :disabled="mutating" @click="selectWeek(addDays(currentWorkWeek, 7))">填写下周计划</button>
+                <button v-if="canManageOwnWork && !workReadonly && (futureWork || selectedWeek === currentWorkWeek)" class="secondary-button" type="button" :disabled="mutating" @click="addInProgress">↖ {{ futureWork ? '复制进行中的任务' : '添加进行中的任务' }}</button>
+                <button v-if="canManageOwnWork && futureWork" ref="planBoardTrigger" class="primary-button" type="button"
+                  :disabled="mutating && !planBoardOpen" :aria-expanded="planBoardOpen" aria-controls="plan-task-board"
+                  @click="planBoardOpen ? closePlanBoard() : planBoardOpen = true">＋ 新增任务计划</button>
+                <button v-else-if="canManageOwnWork && selectedWeek === currentWorkWeek" class="primary-button" type="button" :disabled="mutating" @click="addTask">＋ 新增任务</button>
+              </template>
+              <template v-else>
+                <button class="primary-button" type="button" :disabled="reportExporting" @click="openReportExport">⇩ 导出Excel</button>
+                <button class="primary-button" data-sidebar-tour="meeting-shortcut" type="button" :disabled="todayWeeklyMeetingLoading" @click="openMeeting(todayWeeklyMeeting)">
+                  <span aria-hidden="true">{{ todayWeeklyMeeting ? '✎' : '＋' }}</span> {{ meetingActionLabel }}
+                </button>
+              </template>
+            </template>
+            <div v-if="deploymentSection" id="deployment-page-actions"></div>
+            <div v-if="page === 'memos'" id="memo-page-actions"></div>
+            <button v-if="!user.must_change_password" class="secondary-button" type="button" @click="navigate('messages')">消息中心<span v-if="unreadMessages" class="unread-count" :aria-label="`未读 ${unreadMessages} 条`">{{ unreadMessages > 99 ? '99+' : unreadMessages }}</span></button>
+            <button v-if="page === 'review-records'" class="primary-button" type="button" @click="summaryRequest++">审查总结</button>
+          </div>
+        </div>
+      </header>
       <div class="work-area" :class="{ 'review-work-area': page === 'review-records', 'board-work-area': page === 'task-board', 'memo-work-area': page === 'memos', 'plan-work-area': planBoardOpen, 'deployment-overview-work-area': deploymentSection === 'overview' }"><p v-if="notice" class="message" :class="{ error: saveStatus === 'failed' || saveStatus === 'conflict' }" role="alert">{{ notice }}</p>
       <p v-if="messageJumpNotice" class="message error" role="alert">{{ messageJumpNotice }}</p>
       <ReviewConfig v-if="page === 'review-config' && isAdmin" :key="user.id" :account-id="user.id" />
