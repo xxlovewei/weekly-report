@@ -25,12 +25,22 @@ interface Card {
 }
 
 const WIDTH = 216, HEIGHT = 180
+const reminderUnits = { hour: 3600_000, day: 24 * 3600_000, week: 7 * 24 * 3600_000 }
+interface MemoDraft {
+  content: string
+  color: string
+  reminderEnabled: boolean
+  reminderMode: 'relative' | 'exact'
+  reminderAmount: number | ''
+  reminderUnit: keyof typeof reminderUnits
+  reminderDate: string
+}
 const board = ref<HTMLElement>(), dialog = ref<HTMLDialogElement>()
 const menuElement = ref<HTMLElement>()
 const menu = ref<{ id: number; x: number; y: number }>()
 const notes = ref<Memo[]>([]), selectedId = ref<number>(), editingId = ref<number>()
 const selected = computed(() => notes.value.find(note => note.id === selectedId.value))
-const draft = ref({ content: '', color: '#f8eaa6', reminder: '' })
+const draft = ref<MemoDraft>(newDraft())
 const loading = ref(true), busy = ref(false), error = ref('')
 const now = ref(Date.now())
 const due = (note: Memo) => !!note.remind_at && !note.confirmed_at && Date.parse(note.remind_at) <= now.value
@@ -142,13 +152,24 @@ function renderPosition(note: Memo) {
     x: note.x, y: note.y, rotation: note.rotation, scaleX: note.scale, scaleY: note.scale,
   })
 }
+function newDraft(note?: Memo): MemoDraft {
+  return {
+    content: note?.content ?? '',
+    color: note ? memoColor(note.color) : memoSwatches[notes.value.length % memoSwatches.length]![0],
+    reminderEnabled: !note || !!note.remind_at,
+    // 编辑已有提醒时展示原定时间，单独修改文字或颜色不会重算提醒。
+    reminderMode: note?.remind_at ? 'exact' : 'relative',
+    reminderAmount: 1,
+    reminderUnit: 'day',
+    reminderDate: reminderInput(note?.remind_at ?? null),
+  }
+}
+
 function openEditor(note?: Memo) {
   if (busy.value || dialog.value?.open) return
   error.value = ''
   editingId.value = note?.id
-  draft.value = note
-    ? { content: note.content, color: memoColor(note.color), reminder: reminderInput(note.remind_at) }
-    : { content: '', color: memoSwatches[notes.value.length % memoSwatches.length]![0], reminder: '' }
+  draft.value = newDraft(note)
   dialog.value?.showModal()
 }
 
@@ -164,8 +185,26 @@ async function request(action: () => Promise<void>) {
 function saveNote() {
   const original = notes.value.find(note => note.id === editingId.value)
   const value = draft.value
-  const remind_at = original && value.reminder === reminderInput(original.remind_at)
-    ? original.remind_at : value.reminder ? new Date(`${value.reminder}:00+08:00`).toISOString() : null
+  let remind_at: string | null = null
+  if (value.reminderEnabled) {
+    if (value.reminderMode === 'relative') {
+      const amount = Number(value.reminderAmount)
+      if (!Number.isInteger(amount) || amount < 1 || amount > 9999) {
+        error.value = '请输入 1 到 9999 之间的整数。'
+        return
+      }
+      // 相对时间以保存时刻为起点，一天为 24 小时，一周为七天。
+      remind_at = new Date(Date.now() + amount * reminderUnits[value.reminderUnit]).toISOString()
+    } else {
+      const exactTime = new Date(`${value.reminderDate}:00+08:00`)
+      if (!Number.isFinite(exactTime.getTime())) {
+        error.value = '请选择有效的提醒日期和时间。'
+        return
+      }
+      remind_at = original && value.reminderDate === reminderInput(original.remind_at)
+        ? original.remind_at : exactTime.toISOString()
+    }
+  }
   const content = { content: value.content.trim(), color: value.color, remind_at }
   if (!content.content) return
   void request(async () => {
@@ -406,7 +445,25 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
         <h3 id="memo-editor-title">{{ editingId === undefined ? '新建标签' : '编辑标签' }}</h3>
         <label>备忘内容<textarea v-model="draft.content" autofocus required maxlength="2000" rows="3" placeholder="写下要记住的事…"></textarea></label>
         <MemoColorPicker v-model="draft.color" />
-        <label>提醒时间（北京时间）<input v-model="draft.reminder" type="datetime-local" /></label>
+        <fieldset class="memo-reminder">
+          <legend>提醒时间</legend>
+          <label class="memo-reminder-enable"><input v-model="draft.reminderEnabled" type="checkbox" />开启提醒</label>
+          <template v-if="draft.reminderEnabled">
+            <div class="memo-reminder-modes">
+              <label><input v-model="draft.reminderMode" type="radio" name="memo-reminder-mode" value="relative" />一段时间后</label>
+              <label><input v-model="draft.reminderMode" type="radio" name="memo-reminder-mode" value="exact" />指定日期和时间</label>
+            </div>
+            <div v-if="draft.reminderMode === 'relative'" class="memo-reminder-relative">
+              <input v-model.number="draft.reminderAmount" aria-label="提醒间隔" type="number"
+                required min="1" max="9999" step="1" />
+              <select v-model="draft.reminderUnit" aria-label="提醒单位">
+                <option value="hour">小时</option><option value="day">天</option><option value="week">周</option>
+              </select>
+              <span>后提醒</span>
+            </div>
+            <label v-else>提醒时间（北京时间）<input v-model="draft.reminderDate" type="datetime-local" max="9999-12-31T23:59" required /></label>
+          </template>
+        </fieldset>
         <p v-if="error" class="memo-error" role="alert">{{ error }}</p>
         <div class="memo-actions">
           <button v-if="editingId !== undefined" class="memo-delete" type="button" :disabled="busy" @click="removeFromEditor">删除标签</button>
@@ -446,6 +503,15 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
 .memo-dialog form { gap: 15px; }
 .memo-dialog h3 { margin: 0; font-size: 21px; }
 .memo-dialog :is(textarea, input, select) { width: 100%; border: 1px solid #b9c3b6; border-radius: 8px; padding: 8px 10px; background: #fffefa; color: var(--ink); }
+.memo-reminder { display: grid; gap: 9px; padding: 0; margin: 0; border: 0; min-width: 0; }
+.memo-reminder legend { padding: 0; margin-bottom: 6px; }
+.memo-reminder-modes, .memo-dialog .memo-reminder-enable, .memo-dialog .memo-reminder-modes label {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+}
+.memo-reminder-modes { column-gap: 15px; }
+.memo-reminder input:is([type="radio"], [type="checkbox"]) { width: auto; margin: 0; accent-color: #315949; }
+.memo-reminder-relative { display: grid; grid-template-columns: minmax(56px, 1fr) minmax(68px, 1fr) auto; align-items: center; gap: 8px; }
+.memo-reminder-relative :is(input, select) { min-width: 0; box-sizing: border-box; }
 .memo-dialog .memo-actions { justify-content: flex-end; }
 .memo-dialog .memo-delete { margin-right: auto; color: #953b31; }
 @media (max-width: 640px) { .memo-header, .memo-footer { padding-inline: 12px; } .memo-frame { min-height: 340px; } }
