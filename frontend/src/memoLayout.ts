@@ -15,6 +15,7 @@ interface Position extends MemoLayoutItem { x: number; y: number; rotation: numb
 
 export const MEMO_WIDTH = 216
 export const MEMO_HEIGHT = 180
+export const MEMO_TIDY_PADDING = 24
 const MARGIN = 24
 const GAP = 12
 // 胶带、阴影与晃动仍需要留白，面积评分则只计算便签本身。
@@ -91,7 +92,9 @@ export function arrangeMemoNotes(notes: readonly MemoLayoutItem[], viewportWidth
   })).sort((a, b) => b.scale - a.scale || a.id - b.id)
 
   const area = items.reduce((sum, item) => sum + item.width * item.height, 0)
-  const aspect = Math.max(.3, Math.min(3, viewportWidth / Math.max(viewportHeight, 1)))
+  const availableWidth = Math.max(1, viewportWidth - 2 * MEMO_TIDY_PADDING)
+  const availableHeight = Math.max(1, viewportHeight - 2 * MEMO_TIDY_PADDING)
+  const aspect = availableWidth / availableHeight
   const targetWidth = Math.sqrt(area * aspect)
   // 保留原来按行排版作为候选，避免新策略把原本紧凑的布局排得更松。
   const rowArea = items.reduce((sum, { scale }) => sum +
@@ -102,7 +105,7 @@ export function arrangeMemoNotes(notes: readonly MemoLayoutItem[], viewportWidth
   let best = packRows(items, rowWidth)
   const initial = measure(best)
   let bestArea = initial.width * initial.height
-  let bestAspectError = Math.abs(Math.log(initial.width / initial.height / aspect))
+  let bestZoom = Math.min(availableWidth / initial.width, availableHeight / initial.height)
   for (const transposed of [false, true]) {
     const dimension = transposed ? 'height' : 'width'
     const minimum = items[0]![dimension]
@@ -116,18 +119,23 @@ export function arrangeMemoNotes(notes: readonly MemoLayoutItem[], viewportWidth
     for (const factor of [.55, .67, .8, .9, 1, 1.1, 1.25, 1.45, 1.7, 2, 2.5]) {
       widths.add(Math.max(minimum, Math.ceil(target * factor)))
     }
+    // 大量同尺寸便签时，补齐目标行宽附近的列数，避免候选间隔跳过更合适的换行位置。
+    const targetCount = Math.round(target / minimum)
+    for (let count = Math.max(1, targetCount - 2); count <= Math.min(items.length, targetCount + 2); count++) {
+      widths.add(count * minimum)
+    }
     for (const width of widths) {
       const candidate = pack(items, width, transposed)
       // 坐标必须能通过现有持久化接口的范围校验。
       if (candidate.some(({ x, y }) => x > 100000 || y > 100000)) continue
       const bounds = measure(candidate)
       const candidateArea = bounds.width * bounds.height
-      const aspectError = Math.abs(Math.log(bounds.width / bounds.height / aspect))
-      // 面积优先，面积相同时选更接近屏幕比例的布局。
-      if (candidateArea < bestArea - .001 || (Math.abs(candidateArea - bestArea) <= .001 && aspectError < bestAspectError)) {
+      const zoom = Math.min(availableWidth / bounds.width, availableHeight / bounds.height)
+      // 同一批便签的纸面面积固定，适应窗口后的缩放比例越大，显示面积越大。
+      if (zoom > bestZoom + 1e-6 || (Math.abs(zoom - bestZoom) <= 1e-6 && candidateArea < bestArea)) {
         best = candidate
         bestArea = candidateArea
-        bestAspectError = aspectError
+        bestZoom = zoom
       }
     }
   }

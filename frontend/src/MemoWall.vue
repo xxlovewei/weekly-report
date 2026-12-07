@@ -6,7 +6,7 @@ import '@leafer-in/resize'
 import '@leafer-in/viewport'
 import '@leafer-in/view'
 import { api } from './api'
-import { arrangeMemoNotes, MEMO_WIDTH as WIDTH, MEMO_HEIGHT as HEIGHT } from './memoLayout'
+import { arrangeMemoNotes, MEMO_TIDY_PADDING, MEMO_WIDTH as WIDTH, MEMO_HEIGHT as HEIGHT } from './memoLayout'
 import MemoColorPicker from './MemoColorPicker.vue'
 import { lightPaper, memoColor, memoSwatches } from './memoColors'
 
@@ -46,7 +46,7 @@ const loading = ref(true), busy = ref(false), error = ref('')
 const now = ref(Date.now())
 const due = (note: Memo) => !!note.remind_at && !note.confirmed_at && Date.parse(note.remind_at) <= now.value
 const pending = computed(() => notes.value.filter(due))
-const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'long', timeStyle: 'short', hourCycle: 'h23' })
 let app: App | undefined
 let timer: number
 const cards = new Map<number, Card>()
@@ -132,8 +132,9 @@ function syncCards() {
     card.rules.forEach(rule => { rule.fill = light ? '#5d3c472a' : '#fff5e943' })
     card.text.fill = light ? '#231e20' : '#fff9ef'
     card.text.text = note.content
+    // 在便签底部用闹钟和完整日期标记提醒时间。
     card.footer.text = overdue ? '●  已到期 · 待确认' : note.confirmed_at ? '✓  已确认'
-      : note.remind_at ? clock.format(new Date(note.remind_at)) : ''
+      : note.remind_at ? `⏰ ${clock.format(new Date(note.remind_at))}` : ''
     card.footer.fill = overdue ? (light ? '#7f241e' : '#ffc8ac') : card.text.fill
     syncReminderMotion(card, overdue)
   }
@@ -237,7 +238,7 @@ function persistPositions(updates: (Position & { id: number })[], fit = false) {
         Object.assign(note, position)
         renderPosition(note)
       }
-      if (fit) fitBoard()
+      if (fit) fitBoard(true)
     } catch (cause) {
       notes.value.forEach(renderPosition)
       throw cause
@@ -245,10 +246,10 @@ function persistPositions(updates: (Position & { id: number })[], fit = false) {
   })
 }
 
-function fitBoard() {
+function fitBoard(fillViewport = false) {
   if (!app || !notes.value.length) return
-  app.tree.zoom('fit', 42)
-  if ((app.tree.zoomLayer.scaleX ?? 1) > 1) app.tree.zoom(1)
+  app.tree.zoom('fit', fillViewport ? MEMO_TIDY_PADDING : 42)
+  if (!fillViewport && (app.tree.zoomLayer.scaleX ?? 1) > 1) app.tree.zoom(1)
 }
 
 function boardColumns() {
@@ -369,7 +370,7 @@ async function loadNotes() {
 onMounted(() => {
   if (!board.value) return
   app = new App({ view: board.value, tree: { type: 'viewport' }, pointer: { preventDefaultMenu: true }, move: { drag: 'auto' },
-    zoom: { min: .08, max: 4 },
+    zoom: { min: .01, max: 4 },
     editor: { multiple: false, boxSelect: false, skewable: false, flipable: false, editSize: 'scale', stroke: '#426656',
       circle: { width: 16, height: 16, cornerRadius: 8, fill: '#d9eadf' }, circleDirection: 'top', circleMargin: 12 } })
   app.editor.on(EditorEvent.SELECT, () => {
@@ -420,7 +421,7 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
       </div>
       <div class="memo-zoom">
         <button type="button" aria-label="缩小画布" @click="app?.tree.zoom('out')">−</button>
-        <button type="button" @click="fitBoard">适应画布</button>
+        <button type="button" @click="fitBoard()">适应画布</button>
         <button type="button" aria-label="放大画布" @click="app?.tree.zoom('in')">＋</button>
       </div>
     </div>

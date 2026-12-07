@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeMemoNotes, MEMO_HEIGHT, MEMO_WIDTH } from './memoLayout'
+import { arrangeMemoNotes, MEMO_HEIGHT, MEMO_TIDY_PADDING, MEMO_WIDTH } from './memoLayout'
 
 describe('便签整理', () => {
   it('保留大小且不重叠，并缩小不同尺寸标签的实际外接矩形', () => {
@@ -22,6 +22,26 @@ describe('便签整理', () => {
 
   it('空画布不会生成位置', () => {
     expect(arrangeMemoNotes([], 780, 650)).toEqual([])
+  })
+
+  it.each([
+    { width: 1200, height: 800, columns: 4, rows: 3 },
+    { width: 800, height: 1200, columns: 3, rows: 4 },
+  ])('按 $width × $height 的可视比例换行并保留可用缩放空间', ({ width, height, columns, rows }) => {
+    const notes = Array.from({ length: 12 }, (_, index) => ({ id: index + 1, scale: 1 }))
+    const positions = arrangeMemoNotes(notes, width, height)
+    const x = positions.map(note => note.x)
+    const y = positions.map(note => note.y)
+    expect(new Set(x).size).toBe(columns)
+    expect(new Set(y).size).toBe(rows)
+
+    const contentWidth = Math.max(...x) - Math.min(...x) + MEMO_WIDTH
+    const contentHeight = Math.max(...y) - Math.min(...y) + MEMO_HEIGHT
+    const availableWidth = width - 2 * MEMO_TIDY_PADDING
+    const availableHeight = height - 2 * MEMO_TIDY_PADDING
+    const zoom = Math.min(availableWidth / contentWidth, availableHeight / contentHeight)
+    expect(contentWidth * zoom / availableWidth).toBeGreaterThan(.75)
+    expect(contentHeight * zoom / availableHeight).toBeGreaterThan(.75)
   })
 
   it('窄屏能排布超宽标签，且大量标签的坐标保持在持久化范围内', () => {
