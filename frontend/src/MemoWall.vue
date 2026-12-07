@@ -20,8 +20,8 @@ interface Memo extends Position {
   id: number; content: string; color: string; remind_at: string | null; confirmed_at: string | null
 }
 interface Card {
-  box: Box; paper: Box; rules: Rect[]; text: Text; footer: Text; halo: Rect
-  reminderMotion?: { mode: 'bounce' | 'pulse'; animation: Animate }
+  box: Box; paper: Box; rules: Rect[]; text: Text; footer: Text
+  reminderMotion?: Animate
 }
 
 const WIDTH = 216, HEIGHT = 180
@@ -46,7 +46,6 @@ const now = ref(Date.now())
 const due = (note: Memo) => !!note.remind_at && !note.confirmed_at && Date.parse(note.remind_at) <= now.value
 const pending = computed(() => notes.value.filter(due))
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 let app: App | undefined
 let timer: number
 const cards = new Map<number, Card>()
@@ -72,29 +71,24 @@ function focus(id: number) {
 }
 
 function syncReminderMotion(card: Card, overdue: boolean) {
-  const mode = overdue ? (reducedMotion.matches ? 'pulse' : 'bounce') : undefined
-  if (card.reminderMotion?.mode === mode) return
+  if (overdue === !!card.reminderMotion) return
+  if (!overdue) {
+    card.reminderMotion?.destroy()
+    card.reminderMotion = undefined
+    card.paper.set({ x: 0, y: 0, rotation: 0 })
+    return
+  }
 
-  card.reminderMotion?.animation.destroy()
-  card.reminderMotion = undefined
-  card.paper.set({ x: 0, y: 0, rotation: 0 })
-  card.halo.set({ visible: mode === 'pulse', opacity: .25 })
-  if (!mode) return
-
-  // 到期只驱动纸张或外圈，编辑框与持久化的标签坐标继续由外层控制。
-  const animation = mode === 'pulse'
-    ? new Animate(card.halo, [{ opacity: .25 }, { opacity: 1 }, { opacity: .25 }],
-      { duration: 1.5, loop: true, autoplay: false })
-    : new Animate(card.paper, [
-      { style: { x: 0, y: 0, rotation: 0 } },
-      { style: { x: -4, y: -13, rotation: -4 }, duration: .24, easing: 'ease-out' },
-      { style: { x: 4, y: -8, rotation: 3.5 }, duration: .26 },
-      { style: { x: -2, y: -3, rotation: -2 }, duration: .23 },
-      { style: { x: 0, y: 0, rotation: 0 }, duration: .27 },
-      { style: { x: 0, y: 0, rotation: 0 }, duration: .35 },
-    ], { loop: true, autoplay: false })
-  card.reminderMotion = { mode, animation }
-  animation.play()
+  // 到期只让纸张轻跳和晃动，编辑框和保存的标签坐标由外层控制。
+  card.reminderMotion = new Animate(card.paper, [
+    { style: { x: 0, y: 0, rotation: 0 } },
+    { style: { x: -5, y: -10, rotation: -4 }, duration: .2, easing: 'ease-out' },
+    { style: { x: 5, y: -7, rotation: 4 }, duration: .22 },
+    { style: { x: -3, y: -3, rotation: -2 }, duration: .2 },
+    { style: { x: 0, y: 0, rotation: 0 }, duration: .23 },
+    { style: { x: 0, y: 0, rotation: 0 }, duration: .4 },
+  ], { loop: true, autoplay: false })
+  card.reminderMotion.play()
 }
 
 function syncCards() {
@@ -102,7 +96,7 @@ function syncCards() {
   for (const [id, card] of cards) {
     if (notes.value.some(note => note.id === id)) continue
     if (app.editor.element === card.box) app.editor.cancel()
-    card.reminderMotion?.animation.destroy()
+    card.reminderMotion?.destroy()
     card.box.destroy()
     cards.delete(id)
   }
@@ -121,13 +115,11 @@ function syncCards() {
         fontWeight: 600, lineHeight: 24, fontFamily: 'system-ui', textOverflow: 'ellipsis', textWrap: 'break' })
       const footer = new Text({ x: 14, y: 156, fontSize: 12, fontFamily: 'system-ui' })
       paper.add([...rules, text, footer, tape(-13, -32), tape(WIDTH - 51, 32)])
-      const halo = new Rect({ x: -5, y: -5, width: WIDTH + 10, height: HEIGHT + 10,
-        cornerRadius: 5, strokeWidth: 5, strokeAlign: 'outside', visible: false, hittable: false })
-      box.add([halo, paper])
+      box.add(paper)
       box.on(PointerEvent.DOUBLE_TAP, () => openEditor(notes.value.find(item => item.id === note.id)))
       box.on(PointerEvent.MENU, (event: PointerEvent) => openMenu(note.id, box, event))
       app.tree.add(box)
-      card = { box, paper, rules, text, footer, halo }
+      card = { box, paper, rules, text, footer }
       cards.set(note.id, card)
     }
     const color = memoColor(note.color)
@@ -142,7 +134,6 @@ function syncCards() {
     card.footer.text = overdue ? '●  已到期 · 待确认' : note.confirmed_at ? '✓  已确认'
       : note.remind_at ? clock.format(new Date(note.remind_at)) : ''
     card.footer.fill = overdue ? (light ? '#7f241e' : '#ffc8ac') : card.text.fill
-    card.halo.stroke = light ? '#bd4c39' : '#db845d'
     syncReminderMotion(card, overdue)
   }
 }
@@ -379,17 +370,15 @@ onMounted(() => {
   })
   app.editor.on(DragEvent.END, saveTransform)
   timer = window.setInterval(() => { now.value = Date.now() }, 1000)
-  reducedMotion.addEventListener('change', syncCards)
   window.addEventListener('keydown', handleShortcut)
   window.addEventListener('pointerdown', closeMenuOutside, true)
   void loadNotes()
 })
 onBeforeUnmount(() => {
   window.clearInterval(timer)
-  reducedMotion.removeEventListener('change', syncCards)
   window.removeEventListener('keydown', handleShortcut)
   window.removeEventListener('pointerdown', closeMenuOutside, true)
-  for (const card of cards.values()) card.reminderMotion?.animation.destroy()
+  for (const card of cards.values()) card.reminderMotion?.destroy()
   app?.destroy()
   app = undefined
 })
