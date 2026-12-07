@@ -108,6 +108,7 @@ def ref_json(project, kind: RefKind, data):
 
 
 def writable_project(project):
+    # 先验证实例白名单与只读凭据，再查找同一实例的写入凭据。
     repository, _ = gitlab_repository(project)
     # 优先使用项目专用令牌，同一实例的其余项目可共享实例级令牌。
     base = project.gitlab_url
@@ -223,6 +224,7 @@ def merge_remote_branches(project, source, sha, target):
             if error.status_code not in {403, 409}:
                 raise
             mr = gitlab_request(path, token)
+            # GitLab 可能已完成合并，重新读取结果可避免把成功的操作标记为失败。
             if mr.get("state") == "merged":
                 return {"iid": iid}
             if blocker := merge_blocker(mr):
