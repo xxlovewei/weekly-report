@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { App, Box, DragEvent, Ellipse, PointerEvent, Text } from 'leafer-ui'
+import { App, Box, DragEvent, PointerEvent, Rect, Text } from 'leafer-ui'
 import { EditorEvent } from '@leafer-in/editor'
 import '@leafer-in/resize'
 import '@leafer-in/viewport'
@@ -8,6 +8,8 @@ import '@leafer-in/view'
 import '@leafer-in/color'
 import '@leafer-in/animate'
 import { api } from './api'
+import MemoColorPicker from './MemoColorPicker.vue'
+import { lightPaper, memoColor, memoSwatches } from './memoColors'
 
 const props = defineProps<{
   target?: number
@@ -15,20 +17,12 @@ const props = defineProps<{
 }>()
 defineEmits<{ enableNotifications: [] }>()
 
-const colors = {
-  honey: { fill: '#f8eaa6', pin: '#a37924', label: '蜜黄' },
-  mint: { fill: '#d5ebd3', pin: '#448266', label: '薄荷绿' },
-  lavender: { fill: '#e8dff6', pin: '#8164a0', label: '淡紫' },
-  peach: { fill: '#f7dcca', pin: '#b4614a', label: '杏桃' },
-  sky: { fill: '#d8e8f8', pin: '#477caa', label: '晴空蓝' },
-}
-type Color = keyof typeof colors
 interface Position { x: number; y: number; scale: number; rotation: number }
 interface Memo extends Position {
-  id: number; content: string; color: Color; remind_at: string | null; confirmed_at: string | null
+  id: number; content: string; color: string; remind_at: string | null; confirmed_at: string | null
 }
 interface Card {
-  box: Box; paper: Box; pin: Ellipse; text: Text; footer: Text
+  box: Box; paper: Box; rules: Rect[]; text: Text; footer: Text
   shake?: ReturnType<Box['animate']>
 }
 
@@ -36,7 +30,7 @@ const WIDTH = 216, HEIGHT = 180
 const board = ref<HTMLElement>(), dialog = ref<HTMLDialogElement>()
 const notes = ref<Memo[]>([]), selectedId = ref<number>(), editingId = ref<number>()
 const selected = computed(() => notes.value.find(note => note.id === selectedId.value))
-const draft = ref({ content: '', color: 'honey' as Color, reminder: '' })
+const draft = ref({ content: '', color: '#f8eaa6', reminder: '' })
 const loading = ref(true), busy = ref(false), error = ref('')
 const now = ref(Date.now())
 const due = (note: Memo) => !!note.remind_at && !note.confirmed_at && Date.parse(note.remind_at) <= now.value
@@ -80,34 +74,45 @@ function syncCards() {
     let card = cards.get(note.id)
     if (!card) {
       const box = new Box({ width: WIDTH, height: HEIGHT, fill: 'transparent', editable: true, hitChildren: false, lockRatio: true })
-      const paper = new Box({ width: WIDTH, height: HEIGHT, cornerRadius: [4, 4, 15, 4],
-        shadow: { x: 1, y: 9, blur: 17, color: '#3d342129' }, origin: 'center' })
-      const pin = new Ellipse({ x: WIDTH / 2 - 4, y: 13, width: 8, height: 8 })
-      const text = new Text({ x: 18, y: 37, width: WIDTH - 36, height: 104, fontSize: 17,
-        fontWeight: 600, lineHeight: 25, fontFamily: 'system-ui', fill: '#292b25', textOverflow: 'ellipsis', textWrap: 'break' })
-      const footer = new Text({ x: 18, y: 151, fontSize: 12, fill: '#4e5146', fontFamily: 'system-ui' })
-      paper.add([pin, text, footer])
+      const paper = new Box({ width: WIDTH, height: HEIGHT, cornerRadius: 2,
+        shadow: { x: 2, y: 8, blur: 14, color: '#35302035' }, origin: 'center' })
+      const rules = Array.from({ length: 5 }, (_, index) =>
+        new Rect({ x: 14, y: 50 + 24 * index, width: WIDTH - 28, height: 1 }))
+      // 胶带和横线与纸张一起移动，外层标签仍承担选中及变换。
+      const tape = (x: number, rotation: number) => new Rect({ x, y: 8, width: 64, height: 20,
+        origin: 'center', rotation, fill: '#f0dfaaad', stroke: '#d1b97428', strokeWidth: 1 })
+      const text = new Text({ x: 14, y: 29, width: WIDTH - 28, height: 118, fontSize: 16,
+        fontWeight: 600, lineHeight: 24, fontFamily: 'system-ui', textOverflow: 'ellipsis', textWrap: 'break' })
+      const footer = new Text({ x: 14, y: 156, fontSize: 12, fontFamily: 'system-ui' })
+      paper.add([...rules, text, footer, tape(-13, -32), tape(WIDTH - 51, 32)])
       box.add(paper)
       box.on(PointerEvent.DOUBLE_TAP, () => openEditor(notes.value.find(item => item.id === note.id)))
       app.tree.add(box)
-      card = { box, paper, pin, text, footer }
+      card = { box, paper, rules, text, footer }
       cards.set(note.id, card)
     }
-    const color = colors[note.color]
-    card.paper.fill = color.fill
-    card.pin.fill = due(note) ? '#a43936' : color.pin
+    const color = memoColor(note.color)
+    const light = lightPaper(color)
+    const overdue = due(note)
+    card.paper.fill = color
+    card.paper.stroke = overdue ? (light ? '#a13b32' : '#ffc8ac') : undefined
+    card.paper.strokeWidth = overdue ? 2 : 0
+    card.rules.forEach(rule => { rule.fill = light ? '#5d3c472a' : '#fff5e943' })
+    card.text.fill = light ? '#231e20' : '#fff9ef'
     card.text.text = note.content
-    card.footer.text = due(note) ? '●  已到期 · 待确认' : note.confirmed_at ? '✓  已确认'
+    card.footer.text = overdue ? '●  已到期 · 待确认' : note.confirmed_at ? '✓  已确认'
       : note.remind_at ? clock.format(new Date(note.remind_at)) : ''
-    card.footer.fill = due(note) ? '#8e302d' : '#4e5146'
-    if (due(note) && !card.shake && !reducedMotion.matches) {
-      // 只移动内层纸张，抖动不会改变编辑框和已保存的标签坐标。
-      card.shake = card.paper.animate([{ rotation: 0 }, { rotation: -3 }, { rotation: 3 }, { rotation: -2 }, { rotation: 0 }],
-        { duration: .42, loop: true, loopDelay: 1.2 })
-    } else if ((!due(note) || reducedMotion.matches) && card.shake) {
+    card.footer.fill = overdue ? (light ? '#7f241e' : '#ffc8ac') : card.text.fill
+    if (overdue && !card.shake && !reducedMotion.matches) {
+      // 抬起纸张并轻晃，到期状态解除时复位，编辑框和保存的坐标不会偏移。
+      card.shake = card.paper.animate([
+        { y: 0, rotation: 0 }, { y: -8, rotation: -3 }, { y: -5, rotation: 3 },
+        { y: -2, rotation: -1.5 }, { y: 0, rotation: 0 }, { y: 0, rotation: 0 },
+      ], { duration: 1.2, loop: true })
+    } else if ((!overdue || reducedMotion.matches) && card.shake) {
       card.shake.destroy()
       card.shake = undefined
-      card.paper.rotation = 0
+      card.paper.set({ y: 0, rotation: 0 })
     }
   }
 }
@@ -122,8 +127,8 @@ function openEditor(note?: Memo) {
   error.value = ''
   editingId.value = note?.id
   draft.value = note
-    ? { content: note.content, color: note.color, reminder: reminderInput(note.remind_at) }
-    : { content: '', color: (Object.keys(colors) as Color[])[notes.value.length % 5]!, reminder: '' }
+    ? { content: note.content, color: memoColor(note.color), reminder: reminderInput(note.remind_at) }
+    : { content: '', color: memoSwatches[notes.value.length % memoSwatches.length]![0], reminder: '' }
   dialog.value?.showModal()
 }
 
@@ -305,8 +310,8 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
     <dialog ref="dialog" class="memo-dialog" aria-labelledby="memo-editor-title" @cancel="error = ''">
       <form @submit.prevent="saveNote">
         <h3 id="memo-editor-title">{{ editingId === undefined ? '新建标签' : '编辑标签' }}</h3>
-        <label>备忘内容<textarea v-model="draft.content" autofocus required maxlength="2000" rows="5" placeholder="写下要记住的事…"></textarea></label>
-        <label>标签颜色<select v-model="draft.color"><option v-for="(color, key) in colors" :key="key" :value="key">{{ color.label }}</option></select></label>
+        <label>备忘内容<textarea v-model="draft.content" autofocus required maxlength="2000" rows="3" placeholder="写下要记住的事…"></textarea></label>
+        <MemoColorPicker v-model="draft.color" />
         <label>提醒时间（北京时间）<input v-model="draft.reminder" type="datetime-local" /></label>
         <p v-if="error" class="memo-error" role="alert">{{ error }}</p>
         <div class="memo-actions">
@@ -338,7 +343,7 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
 .memo-empty strong { display: block; margin-bottom: 5px; font-size: 21px; }
 .memo-zoom { position: absolute; bottom: 14px; right: 14px; display: flex; gap: 3px; padding: 4px; border-radius: 11px; background: #fcfbf6; box-shadow: 0 2px 8px #35473524; }
 .memo-error { margin: 8px 22px; }
-.memo-dialog { width: min(440px, calc(100% - 28px)); padding: 23px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); color: var(--ink); box-shadow: 0 18px 55px #263d303a; }
+.memo-dialog { width: min(440px, calc(100% - 28px)); max-height: calc(100% - 24px); padding: 23px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); color: var(--ink); box-shadow: 0 18px 55px #263d303a; }
 .memo-dialog::backdrop { background: #27372d66; }
 .memo-dialog form, .memo-dialog label { display: grid; gap: 9px; }
 .memo-dialog form { gap: 15px; }

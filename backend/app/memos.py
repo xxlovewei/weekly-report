@@ -2,7 +2,6 @@ from datetime import datetime, timezone
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -76,7 +75,8 @@ class Layout(Input):
 
 class NoteContent(Input):
     content: str = Field(min_length=1, max_length=2000)
-    color: Literal["honey", "mint", "lavender", "peach", "sky"]
+    # 兼容旧标签的颜色名称，自定义颜色只接受不透明的 RGB 十六进制值。
+    color: str = Field(pattern=r"^(honey|mint|lavender|peach|sky|#[0-9a-fA-F]{6})$")
     remind_at: AwareDatetime | None = None
 
 

@@ -13,6 +13,11 @@ def test_private_memos_and_reminders():
     assert created.status_code == 201, created.text
     note = created.json()
     path = f"/api/memos/{note['id']}"
+    assert owner.get("/api/memos").json()[0]["color"] == "honey"
+    assert owner.put(path, json={**content, "color": "#2a507c"}).json()["color"] == "#2a507c"
+    for invalid in ("red", "#abc", "#12z456", "rgb(0,0,0)", "#12345678"):
+        assert owner.put(path, json={**content, "color": invalid}).status_code == 422
+    assert owner.get("/api/memos").json()[0]["color"] == "#2a507c"
     assert admin.get("/api/memos").json() == []
     assert admin.put(path, json=content).status_code == 404
     assert admin.patch("/api/memos/layout", json={"positions": [{
