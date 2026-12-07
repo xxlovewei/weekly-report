@@ -387,13 +387,11 @@ def test_multi_site_release_updates_board_memos_and_history(gitlab_main):
     shanghai = dispatch(operator, shanghai, [shanghai["items"][0]["id"]])
     board = alice.get("/api/board-tasks").json()
     assert sorted(card["name"] for card in board["tasks"]) == ["【上海局】仅上海配置", "【北京局】执行 SQL"]
+    assert all(card["notes"] == "" for card in board["tasks"])
+    assert beijing["items"][0]["notes"] == "脚本说明"
     assert success(operator, beijing).status_code == 409
 
-    changed = alice.put(f"{ROOT}/memos/{memo_id}", json={**body, "notes": "已核对脚本"})
-    assert changed.status_code == 200, changed.text
-    board = alice.get("/api/board-tasks").json()
     card = next(row for row in board["tasks"] if row["deployment_plan_id"] == beijing["id"])
-    assert card["notes"] == "已核对脚本"
     card_path = f"/api/board-tasks/{card['id']}"
     response = alice.patch(f"{card_path}?revision={card['revision']}&week_start={board['current_week']}", json={"notes": "覆盖"})
     assert response.status_code == 409
@@ -408,6 +406,15 @@ def test_multi_site_release_updates_board_memos_and_history(gitlab_main):
     week = alice.get(week_path).json()
     task, = week["tasks"]
     assert task["deployment_plan_id"] == beijing["id"]
+    assert task["notes"] == ""
+
+    changed = alice.put(f"{ROOT}/memos/{memo_id}", json={**body, "notes": "已核对脚本"})
+    assert changed.status_code == 200, changed.text
+    assert details(operator, beijing)["items"][0]["notes"] == "已核对脚本"
+    card = next(row for row in alice.get("/api/board-tasks").json()["tasks"] if row["id"] == card["id"])
+    assert card["notes"] == ""
+    week = alice.get(week_path).json()
+    assert week["tasks"][0]["notes"] == ""
     response = alice.patch(f"{week_path}/tasks/{task['id']}?revision={week['revision']}", json={"status": "50%"})
     assert response.status_code == 200, response.text
     assert not details(operator, beijing)["items"][0]["done"]

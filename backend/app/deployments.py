@@ -690,8 +690,9 @@ def confirm_checklist(plan_id: int, data: ChecklistInput, actor=Depends(admin), 
         if item.removed:
             withdraw_item(db, item, preserve_completion=item.memo_id in candidates)
         elif item.card is None:
+            # 备忘备注保留在检查清单中，推送时使用空的任务备注。
             item.card = add_inbox_card(db, item.memo.author_id, name=card_name(plan, item.title),
-                                       category_name="发版检查", priority="高", notes=item.notes, top=True)
+                                       category_name="发版检查", priority="高", top=True)
             db.add(Notification(user_id=item.memo.author_id, kind="发版检查", board_task_id=item.card.id,
                                 title=f"{plan.project_name} {plan.version.number} · {card_name(plan, item.title)}"))
             if item.done:
@@ -886,12 +887,12 @@ def edit_memo(memo_id: int, data: MemoInput, auth=Depends(active_session), db: S
             withdraw_item(db, item)
         elif item.card:
             card = item.card
-            card.name, card.notes = card_name(item.plan, memo.title), memo.notes
+            card.name = card_name(item.plan, memo.title)
             card.revision += 1
             week = week_row(db, card.user_id, current_work_week())
             detail = board_detail(db, card.id, week.id) if week else None
             if detail:
-                detail.task_group, detail.notes = card.name, card.notes
+                detail.task_group = card.name
                 week.revision += 1
     db.commit()
     return memo_json(db, memo)
