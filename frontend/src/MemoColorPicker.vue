@@ -44,7 +44,7 @@ function apply() {
   <fieldset class="memo-colors">
     <legend>标签颜色</legend>
     <div class="memo-swatches">
-      <button v-for="[color, label] in memoSwatches" :key="color" type="button" class="memo-swatch"
+      <button v-for="[color, label] in memoSwatches" :key="color" type="button" class="mini-button memo-swatch"
         :style="{ backgroundColor: color, color: lightPaper(color) ? '#26362a' : '#fff' }"
         :aria-label="label" :title="label" :aria-pressed="model === color"
         @click="model = color"><span v-if="model === color" aria-hidden="true">✓</span></button>
@@ -52,13 +52,13 @@ function apply() {
     <div class="memo-current">
       <span class="memo-color-chip" :style="{ backgroundColor: model }"></span>
       <span>当前 {{ model.toUpperCase() }}</span>
-      <button type="button" class="memo-more" @click="openPicker">更多颜色</button>
+      <button type="button" class="mini-button memo-more" @click="openPicker">更多颜色</button>
     </div>
 
     <dialog ref="picker" class="memo-picker" aria-label="更多颜色">
       <h3>更多颜色</h3>
       <div class="memo-swatches">
-        <button v-for="color in moreMemoColors" :key="color" type="button" class="memo-swatch"
+        <button v-for="color in moreMemoColors" :key="color" type="button" class="mini-button memo-swatch"
           :style="{ backgroundColor: color, color: lightPaper(color) ? '#26362a' : '#fff' }"
           :aria-label="color" :title="color" :aria-pressed="preview === color"
           @click="choose(color)"><span v-if="preview === color" aria-hidden="true">✓</span></button>
@@ -78,8 +78,8 @@ function apply() {
       </div>
       <p v-if="invalid" class="memo-color-error" role="alert">请输入有效的十六进制颜色，或 0 到 255 的 RGB 数值。</p>
       <div class="memo-picker-actions">
-        <button type="button" @click="picker?.close()">取消</button>
-        <button type="button" class="memo-apply-color" :disabled="invalid" @click="apply">使用此颜色</button>
+        <button class="secondary-button" type="button" @click="picker?.close()">取消</button>
+        <button type="button" class="primary-button" :disabled="invalid" @click="apply">使用此颜色</button>
       </div>
     </dialog>
   </fieldset>
@@ -89,9 +89,9 @@ function apply() {
 .memo-colors { padding: 0; margin: 0; border: 0; min-width: 0; }
 .memo-colors legend { padding: 0; margin-bottom: 8px; }
 .memo-swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 7px; }
-.memo-colors .memo-swatch { min-width: 0; height: 33px; min-height: 33px; padding: 0; border: 1px solid #2222; border-radius: 6px; }
-.memo-colors .memo-swatch[aria-pressed="true"] { outline: 2px solid #315949; outline-offset: 1px; }
-.memo-colors .memo-swatch:focus-visible { outline: 2px solid #154492; outline-offset: 2px; }
+.memo-colors .memo-swatch { min-width: 0; height: 28px; padding: 0; }
+.memo-colors .memo-swatch[aria-pressed="true"] { outline: 2px solid #000; outline-offset: 2px; }
+.memo-colors .memo-swatch:focus-visible { outline: 3px solid #ff006e; outline-offset: 2px; }
 .memo-current { display: flex; align-items: center; gap: 7px; margin-top: 9px; font-size: 12px; }
 .memo-color-chip { width: 15px; height: 15px; border: 1px solid #2222; border-radius: 4px; }
 .memo-current .memo-more { margin-left: auto; min-height: 29px; font-size: 12px; }
@@ -104,6 +104,5 @@ function apply() {
 .memo-picker label { display: grid; gap: 4px; font-size: 12px; }
 .memo-picker input { box-sizing: border-box; min-width: 0; width: 100%; height: 35px; padding: 4px 7px; border: 1px solid #b9c3b6; border-radius: 6px; background: #fffefa; }
 .memo-picker-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-.memo-picker .memo-apply-color { background: #315949; color: white; border-color: #315949; }
 .memo-color-error { color: #953b31; margin: 8px 0 0; font-size: 12px; }
 </style>

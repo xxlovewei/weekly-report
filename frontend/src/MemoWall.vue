@@ -36,6 +36,7 @@ interface MemoDraft {
   reminderDate: string
 }
 const board = ref<HTMLElement>(), dialog = ref<HTMLDialogElement>()
+const memoText = ref<HTMLTextAreaElement>()
 const menuElement = ref<HTMLElement>()
 const menu = ref<{ id: number; x: number; y: number }>()
 const notes = ref<Memo[]>([]), selectedId = ref<number>(), editingId = ref<number>()
@@ -147,7 +148,7 @@ function newDraft(note?: Memo): MemoDraft {
   return {
     content: note?.content ?? '',
     color: note ? memoColor(note.color) : memoSwatches[notes.value.length % memoSwatches.length]![0],
-    reminderEnabled: !note || !!note.remind_at,
+    reminderEnabled: !!note?.remind_at,
     // 编辑已有提醒时展示原定时间，单独修改文字或颜色不会重算提醒。
     reminderMode: note?.remind_at ? 'exact' : 'relative',
     reminderAmount: 1,
@@ -156,12 +157,21 @@ function newDraft(note?: Memo): MemoDraft {
   }
 }
 
+function resizeMemoText() {
+  const field = memoText.value
+  if (!dialog.value?.open || !field || CSS.supports('field-sizing', 'content')) return
+  // 旧浏览器缺少 field-sizing 时，按换行后的内容高度测量。
+  field.style.height = 'auto'
+  field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`
+}
+
 function openEditor(note?: Memo) {
   if (busy.value || dialog.value?.open) return
   error.value = ''
   editingId.value = note?.id
   draft.value = newDraft(note)
   dialog.value?.showModal()
+  void nextTick(resizeMemoText)
 }
 
 async function request(action: () => Promise<void>) {
@@ -367,12 +377,14 @@ onMounted(() => {
   })
   app.editor.on(DragEvent.END, saveTransform)
   timer = window.setInterval(() => { now.value = Date.now() }, 1000)
+  window.addEventListener('resize', resizeMemoText)
   window.addEventListener('keydown', handleShortcut)
   window.addEventListener('pointerdown', closeMenuOutside, true)
   void loadNotes()
 })
 onBeforeUnmount(() => {
   window.clearInterval(timer)
+  window.removeEventListener('resize', resizeMemoText)
   window.removeEventListener('keydown', handleShortcut)
   window.removeEventListener('pointerdown', closeMenuOutside, true)
   for (const card of cards.values()) card.reminderMotion?.destroy()
@@ -424,10 +436,9 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
     <dialog ref="dialog" class="memo-dialog" aria-labelledby="memo-editor-title" @cancel="error = ''">
       <form @submit.prevent="saveNote">
         <h3 id="memo-editor-title">{{ editingId === undefined ? '新建标签' : '编辑标签' }}</h3>
-        <label>备忘内容<textarea v-model="draft.content" autofocus required maxlength="2000" rows="3" placeholder="写下要记住的事…"></textarea></label>
+        <label>备忘内容<textarea ref="memoText" v-model="draft.content" autofocus required maxlength="2000" rows="3" wrap="soft" placeholder="写下要记住的事…" @input="resizeMemoText"></textarea></label>
         <MemoColorPicker v-model="draft.color" />
-        <fieldset class="memo-reminder">
-          <legend>提醒时间</legend>
+        <fieldset class="memo-reminder" aria-label="便签提醒">
           <label class="memo-reminder-enable"><input v-model="draft.reminderEnabled" type="checkbox" />开启提醒</label>
           <template v-if="draft.reminderEnabled">
             <div class="memo-reminder-modes">
@@ -442,14 +453,14 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
               </select>
               <span>后提醒</span>
             </div>
-            <label v-else>提醒时间（北京时间）<input v-model="draft.reminderDate" type="datetime-local" max="9999-12-31T23:59" required /></label>
+            <label v-else>日期和时间（北京时间）<input v-model="draft.reminderDate" type="datetime-local" max="9999-12-31T23:59" required /></label>
           </template>
         </fieldset>
         <p v-if="error" class="memo-error" role="alert">{{ error }}</p>
         <div class="memo-actions">
-          <button v-if="editingId !== undefined" class="memo-delete" type="button" :disabled="busy" @click="removeFromEditor">删除标签</button>
-          <button type="button" :disabled="busy" @click="dialog?.close()">取消</button>
-          <button class="memo-primary" type="submit" :disabled="busy || !draft.content.trim()">保存标签</button>
+          <button v-if="editingId !== undefined" class="secondary-button danger memo-delete" type="button" :disabled="busy" @click="removeFromEditor">删除标签</button>
+          <button class="secondary-button" type="button" :disabled="busy" @click="dialog?.close()">取消</button>
+          <button class="primary-button" type="submit" :disabled="busy || !draft.content.trim()">保存标签</button>
         </div>
       </form>
     </dialog>
@@ -462,8 +473,8 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
 .memo-footer p, .memo-empty p { margin: 0; color: #566052; font-size: 13px; }
 .memo-footer p { font-size: 11px; }
 .memo-error { color: #953b31; }
-.memo-wall button { min-height: 36px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fffefa; color: var(--ink); font-weight: 600; cursor: pointer; }
-.memo-wall button:hover:not(:disabled) { border-color: #688373; }
+.memo-wall button:not(.primary-button, .secondary-button, .mini-button) { min-height: 36px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fffefa; color: var(--ink); font-weight: 600; cursor: pointer; }
+.memo-wall button:hover:not(:disabled, .primary-button, .secondary-button, .mini-button) { border-color: #688373; }
 .memo-wall button:disabled { opacity: .55; cursor: default; }
 .memo-wall .memo-primary { background: #315949; border-color: #315949; color: white; }
 .memo-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -485,7 +496,7 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
 .memo-dialog h3 { margin: 0; font-size: 21px; }
 .memo-dialog :is(textarea, input, select) { width: 100%; border: 1px solid #b9c3b6; border-radius: 8px; padding: 8px 10px; background: #fffefa; color: var(--ink); }
 .memo-reminder { display: grid; gap: 9px; padding: 0; margin: 0; border: 0; min-width: 0; }
-.memo-reminder legend { padding: 0; margin-bottom: 6px; }
+.memo-dialog textarea { field-sizing: content; min-height: calc(3lh + 18px); max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; resize: none; }
 .memo-reminder-modes, .memo-dialog .memo-reminder-enable, .memo-dialog .memo-reminder-modes label {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
 }
@@ -494,6 +505,6 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
 .memo-reminder-relative { display: grid; grid-template-columns: minmax(56px, 1fr) minmax(68px, 1fr) auto; align-items: center; gap: 8px; }
 .memo-reminder-relative :is(input, select) { min-width: 0; box-sizing: border-box; }
 .memo-dialog .memo-actions { justify-content: flex-end; }
-.memo-dialog .memo-delete { margin-right: auto; color: #953b31; }
+.memo-dialog .memo-delete { margin-right: auto; }
 .memo-footer button { min-height: 26px; padding: 3px 8px; font-size: 12px; }
 </style>
