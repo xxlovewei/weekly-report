@@ -6,6 +6,7 @@ import '@leafer-in/resize'
 import '@leafer-in/viewport'
 import '@leafer-in/view'
 import { api } from './api'
+import { arrangeMemoNotes, MEMO_WIDTH as WIDTH, MEMO_HEIGHT as HEIGHT } from './memoLayout'
 import MemoColorPicker from './MemoColorPicker.vue'
 import { lightPaper, memoColor, memoSwatches } from './memoColors'
 
@@ -24,7 +25,6 @@ interface Card {
   reminderMotion?: Animate
 }
 
-const WIDTH = 216, HEIGHT = 180
 const reminderUnits = { hour: 3600_000, day: 24 * 3600_000, week: 7 * 24 * 3600_000 }
 interface MemoDraft {
   content: string
@@ -250,10 +250,7 @@ function gridPoint(index: number, columns: number) {
 }
 
 function tidy() {
-  const columns = boardColumns()
-  persistPositions(notes.value.map((note, index) => ({
-    id: note.id, ...gridPoint(index, columns), scale: 1, rotation: 0,
-  })), true)
+  persistPositions(arrangeMemoNotes(notes.value, board.value?.clientWidth ?? 800, board.value?.clientHeight ?? 600), true)
 }
 
 function saveTransform() {
