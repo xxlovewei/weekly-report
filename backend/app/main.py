@@ -1088,9 +1088,12 @@ from .task_plans import apply_due_plans, plan_rows, router as task_plans_router
 from .deploy_models import DeploymentItem, DeploymentPlan
 from .deployments import router as deployments_router
 
+from .memos import router as memos_router
+
 app.include_router(notifications_router)
 app.include_router(reviews_router)
 app.include_router(scheduled_tasks_router)
 app.include_router(task_board_router)
 app.include_router(task_plans_router)
 app.include_router(deployments_router)
+app.include_router(memos_router)

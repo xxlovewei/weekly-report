@@ -7,12 +7,13 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from .db import SessionLocal, get_db
 from .deploy_models import DeploymentItem
 from .main import Input, active_session
+from .memos import MEMO_KIND
 from .models import BoardTask, Notification, User
 from .notification_events import notification_lifespan, subscribers
 from .release_announcement import DESKTOP_RELEASE_VERSION, VERSION, stream_release, version_number
@@ -34,6 +35,8 @@ def count_unread(db, user_id):
 
 
 def notification_target(row, board_owner, plan_id, user_id):
+    if row.kind == MEMO_KIND and row.user_id == user_id and row.event_key:
+        return {"memo": int(row.event_key.removeprefix("memo:"))}
     if row.review_date:
         return {"date": row.review_date}
     if board_owner == user_id:
@@ -53,23 +56,29 @@ def stream_snapshot(request, user_id, cursor, client_version, legacy_reconnect, 
             return None
         if user.id != user_id:
             return None
-        if cursor is None:
+        first_connection = cursor is None
+        if first_connection:
             cursor = db.scalar(select(func.max(Notification.id)).where(Notification.user_id == user.id)) or 0
         release = stream_release(db, user_id, client_version, legacy_reconnect, connected_at)
+        new_messages = Notification.id > cursor
+        if first_connection:
+            # 离线期间到期的未读备忘在重新登录后也能补弹。
+            new_messages = or_(new_messages, and_(Notification.kind == MEMO_KIND, Notification.is_read.is_(False)))
         query = (select(Notification, BoardTask.user_id, DeploymentItem.plan_id)
                  .outerjoin(BoardTask, BoardTask.id == Notification.board_task_id)
                  .outerjoin(DeploymentItem, DeploymentItem.card_id == BoardTask.id)
-                 .where(Notification.user_id == user_id, Notification.id > cursor))
+                 .where(Notification.user_id == user_id, new_messages))
         if client_version is not None and version_number(client_version) >= DESKTOP_RELEASE_VERSION:
             query = query.where(or_(Notification.event_key.is_(None), ~Notification.event_key.startswith("release:")))
-        rows = db.execute(query.order_by(Notification.id).limit(100)).all()
+        query = query.order_by(Notification.id)
+        rows = db.execute(query if first_connection else query.limit(100)).all()
         messages = [{"id": row.id, "kind": row.kind, "title": row.title, "is_read": row.is_read,
                      "target": notification_target(row, board_owner, plan_id, user_id)}
                     for row, board_owner, plan_id in rows]
         return {"count": count_unread(db, user_id), "messages": messages,
                 "release": release,
                 "unread_reminder": task_settings(db, UNREAD_REMINDER).model_dump(),
-                "cursor": messages[-1]["id"] if messages else cursor}
+                "cursor": max(cursor, messages[-1]["id"]) if messages else cursor}
 
 
 @router.get("/stream")
@@ -131,14 +140,16 @@ async def notification_stream(request: Request, last_event_id: str = Header(defa
 @router.get("")
 def list_notifications(
     all_users: bool = False, day: date | None = None, is_read: bool | None = None,
-    kind: Literal["转交任务", "会议指派", "代码审查", "系统通知", "发版检查"] | None = None, page: int = Query(1, ge=1, le=1000000),
+    kind: Literal["转交任务", "会议指派", "代码审查", "系统通知", "发版检查", "备忘提醒"] | None = None, page: int = Query(1, ge=1, le=1000000),
     auth=Depends(active_session), db: Session = Depends(get_db),
 ):
     user = auth[0]
     if all_users and not user.has_role("admin"):
         raise HTTPException(403, "仅管理员可查看所有人员的消息")
     filters = []
-    if not all_users:
+    if all_users:
+        filters.append(or_(Notification.kind != MEMO_KIND, Notification.user_id == user.id))
+    else:
         filters.append(Notification.user_id == user.id)
     if day is not None:
         start = datetime.combine(day, time.min, tzinfo=SHANGHAI)

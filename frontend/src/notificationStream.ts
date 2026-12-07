@@ -13,6 +13,7 @@ const titles: Record<LiveMessage['kind'], string> = {
   会议指派: '收到会议指派📋',
   代码审查: '来bug了⚠️！请及时查收📩',
   系统通知: '系统通知',
+  备忘提醒: '备忘提醒',
   发版检查: '收到发版检查任务',
 }
 
@@ -69,10 +70,12 @@ export function subscribeToMessages(
 
   function show(message: LiveMessage, unreadCount?: number) {
     if (closed || desktopNotificationPermission() !== 'granted') return
+    const memoKey = `${key}.memo.${message.id}`
     if (unreadCount === undefined) {
       try {
+        if (message.kind === '备忘提醒' && localStorage.getItem(memoKey)) return
         // 同账号的多个标签页只展示一次即时通知。
-        if (Number(localStorage.getItem(key)) >= message.id) return
+        if (message.kind !== '备忘提醒' && Number(localStorage.getItem(key)) >= message.id) return
       } catch { /* 隐私模式下仍允许展示通知。 */ }
     }
     const shown = showDesktop(unreadCount === undefined ? titles[message.kind] : `你有 ${unreadCount} 条未读消息`, {
@@ -81,7 +84,10 @@ export function subscribeToMessages(
       tag: unreadCount === undefined ? `${key}.${message.id}` : `${key}.unread`,
     }, () => { void onClick(message) })
     if (shown && unreadCount === undefined) {
-      try { localStorage.setItem(key, String(message.id)) } catch { /* 标签页内的去重仍由事件游标处理。 */ }
+      try {
+        if (message.kind === '备忘提醒') localStorage.setItem(memoKey, '1')
+        else localStorage.setItem(key, String(message.id))
+      } catch { /* 标签页内的去重仍由事件游标处理。 */ }
     }
   }
 

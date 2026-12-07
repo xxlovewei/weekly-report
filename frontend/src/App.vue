@@ -2,7 +2,7 @@
 import { taskStatuses, progressStyle } from './taskStatuses'
 import { version } from '../package.json'
 const brandLogo = `${import.meta.env.BASE_URL}logo.png`
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { defineAsyncComponent, computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
 import MonthCalendar from './MonthCalendar.vue'
 import MeetingEditor from './MeetingEditor.vue'
@@ -22,6 +22,8 @@ import { desktopNotificationPermission, subscribeToMessages } from './notificati
 import { deploymentLocation, deploymentSections } from './deploymentRoutes'
 import type { Category, LiveMessage, Meeting, MeetingPage, ReportTab, Task, TaskField, User, UserRole, WeekData } from './types'
 
+const MemoWall = defineAsyncComponent(() => import('./MemoWall.vue'))
+
 const route = useRoute(), router = useRouter()
 const user = ref<User | null>(null), ready = ref(false), mobileOpen = ref(false)
 const mobileSidebarQuery = window.matchMedia('(max-width: 800px)')
@@ -38,6 +40,7 @@ function updateSidebarViewport(event: MediaQueryListEvent) { desktopSidebar.valu
 const navItems = [
   { name: 'work', label: '本周工作', icon: 'M8 7V3h8v4 M3 7h18v13H3z M3 12h18 M10 12v2h4v-2' },
   { name: 'task-board', label: '任务看板', icon: 'M3 5h5v14H3z M10 5h4v10h-4z M16 5h5v7h-5z' },
+  { name: 'memos', label: '备忘提醒', icon: 'M4 3h16v12l-6 6H4z M14 21v-6h6 M8 8h8 M8 12h4' },
   { name: 'reports', label: '周报汇总', icon: 'M5 3h14v18H5z M8 16v-3 M12 16V8 M16 16v-5' },
   { name: 'categories', label: '任务类型', icon: 'M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v6H3z M14 15h7v6h-7z' },
   { name: 'meetings', label: '会议记录', icon: 'M4 4h16v12H9l-5 4z M8 8h8 M8 12h5' },
@@ -145,7 +148,8 @@ async function jumpToMessage(item: LiveMessage) {
   const reviewDate = target?.date || todayShanghai()
   const destination = item.kind === '代码审查'
     ? { name: 'review-records', query: { date: reviewDate } }
-    : item.kind === '发版检查' && target?.deployment_plan ? deploymentLocation('plans', { plan: target.deployment_plan })
+    : target?.memo ? { name: 'memos', query: { memo: target.memo } }
+      : item.kind === '发版检查' && target?.deployment_plan ? deploymentLocation('plans', { plan: target.deployment_plan })
       : item.kind === '系统通知' || !target?.board_task ? { name: 'messages' }
         : { name: 'task-board', query: { task: target.board_task } }
   try {
@@ -253,14 +257,14 @@ watch([sidebarTourAccount, page], async ([account, activePage], _previous, onCle
   if (cancelled) return
 
   stop = module.startSidebarTour({
-    menu: visibleNavItems.value.filter(item => item.name !== 'review-config' && item.name !== 'review-records' && item.name !== 'scheduled-tasks' && item.name !== 'task-board' && item.name !== 'deployments'),
+    menu: visibleNavItems.value.filter(item => item.name !== 'memos' && item.name !== 'review-config' && item.name !== 'review-records' && item.name !== 'scheduled-tasks' && item.name !== 'task-board' && item.name !== 'deployments'),
     showMeetingShortcut: activePage === 'reports',
     setCollapsed: collapsed => { sidebarCollapsed.value = collapsed },
     onShown: () => markGuideSeen(key),
     onClosed: close,
   })
 }, { flush: 'post' })
-const title = computed(() => ({ work: '本周工作', 'task-board': '任务看板', reports: '周报汇总', categories: '任务类型', meetings: '会议记录', users: '用户管理', password: '修改密码', 'review-config': '审查配置', 'review-records': '审查记录', deployments: '发版管理', messages: '消息中心', 'scheduled-tasks': '定时任务' }[page.value] || '周报'))
+const title = computed(() => ({ work: '本周工作', 'task-board': '任务看板', memos: '备忘提醒', reports: '周报汇总', categories: '任务类型', meetings: '会议记录', users: '用户管理', password: '修改密码', 'review-config': '审查配置', 'review-records': '审查记录', deployments: '发版管理', messages: '消息中心', 'scheduled-tasks': '定时任务' }[page.value] || '周报'))
 const taskFontSizeKey = 'zhoubao.task-font-size'
 function loadTaskFontSize() {
   try {
@@ -942,6 +946,8 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
       <Deployments v-else-if="deploymentSection" :key="`${user.id}-${deploymentSection === 'memos' ? sidebarMember : ''}`" :admin="isAdmin" :section="deploymentSection" :member-id="deploymentSection === 'memos' ? sidebarMember : null" :read-only-memos="isAdmin && sidebarMember !== null && sidebarMember !== user.id" />
       <ScheduledTasks v-else-if="page === 'scheduled-tasks' && isAdmin" :key="user.id" />
       <ReviewRecords v-else-if="page === 'review-records'" ref="reviewRecords" :day="reviewDay" :summary-request="summaryRequest" :refresh-key="reviewRefresh" />
+      <MemoWall v-else-if="page === 'memos'" :key="user.id" :target="Number(route.query.memo) || undefined"
+        :notification-permission="notificationPermission" @enable-notifications="enableNotifications" />
       <MessageCenter v-else-if="page === 'messages'" :admin="isAdmin" :jump-to-message="jumpToMessage" :refresh-key="messagesRefresh" @change="refreshUnread" />
       <TaskBoard v-else-if="page === 'task-board'" :key="`${user.id}-${sidebarMember}`" :member-id="sidebarMember" :read-only="isAdmin && sidebarMember !== null && sidebarMember !== user.id" :target-task="targetTask" :target-refresh="boardTargetRefresh" />
       <div v-else-if="page === 'work'" :role="futureWork ? 'region' : undefined" :aria-label="futureWork ? '任务计划表' : undefined"

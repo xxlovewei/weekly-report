@@ -1,0 +1,350 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { App, Box, DragEvent, Ellipse, PointerEvent, Text } from 'leafer-ui'
+import { EditorEvent } from '@leafer-in/editor'
+import '@leafer-in/resize'
+import '@leafer-in/viewport'
+import '@leafer-in/view'
+import '@leafer-in/color'
+import '@leafer-in/animate'
+import { api } from './api'
+
+const props = defineProps<{
+  target?: number
+  notificationPermission: NotificationPermission | 'unsupported'
+}>()
+defineEmits<{ enableNotifications: [] }>()
+
+const colors = {
+  honey: { fill: '#f8eaa6', pin: '#a37924', label: '蜜黄' },
+  mint: { fill: '#d5ebd3', pin: '#448266', label: '薄荷绿' },
+  lavender: { fill: '#e8dff6', pin: '#8164a0', label: '淡紫' },
+  peach: { fill: '#f7dcca', pin: '#b4614a', label: '杏桃' },
+  sky: { fill: '#d8e8f8', pin: '#477caa', label: '晴空蓝' },
+}
+type Color = keyof typeof colors
+interface Position { x: number; y: number; scale: number; rotation: number }
+interface Memo extends Position {
+  id: number; content: string; color: Color; remind_at: string | null; confirmed_at: string | null
+}
+interface Card {
+  box: Box; paper: Box; pin: Ellipse; text: Text; footer: Text
+  shake?: ReturnType<Box['animate']>
+}
+
+const WIDTH = 216, HEIGHT = 180
+const board = ref<HTMLElement>(), dialog = ref<HTMLDialogElement>()
+const notes = ref<Memo[]>([]), selectedId = ref<number>(), editingId = ref<number>()
+const selected = computed(() => notes.value.find(note => note.id === selectedId.value))
+const draft = ref({ content: '', color: 'honey' as Color, reminder: '' })
+const loading = ref(true), busy = ref(false), error = ref('')
+const now = ref(Date.now())
+const due = (note: Memo) => !!note.remind_at && !note.confirmed_at && Date.parse(note.remind_at) <= now.value
+const pending = computed(() => notes.value.filter(due))
+const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+let app: App | undefined
+let timer: number
+const cards = new Map<number, Card>()
+
+function reminderInput(value: string | null) {
+  return value ? new Date(Date.parse(value) + 8 * 3600_000).toISOString().slice(0, 16) : ''
+}
+
+function showError(cause: unknown) { error.value = (cause as Error).message }
+function assign(note: Memo) {
+  const row = notes.value.find(item => item.id === note.id)
+  if (row) Object.assign(row, note)
+  else notes.value.push(note)
+}
+
+function focus(id: number) {
+  const card = cards.get(id)
+  if (!app || !card) return
+  app.tree.zoom(card.box, 55)
+  // 聚焦时最高保持原始字号，避免单张标签占满整张墙。
+  if ((app.tree.zoomLayer.scaleX ?? 1) > 1) app.tree.zoom(1)
+  app.editor.select(card.box)
+}
+
+function syncCards() {
+  if (!app) return
+  for (const [id, card] of cards) {
+    if (notes.value.some(note => note.id === id)) continue
+    if (app.editor.element === card.box) app.editor.cancel()
+    card.shake?.destroy()
+    card.box.destroy()
+    cards.delete(id)
+  }
+  for (const note of notes.value) {
+    let card = cards.get(note.id)
+    if (!card) {
+      const box = new Box({ width: WIDTH, height: HEIGHT, fill: 'transparent', editable: true, hitChildren: false, lockRatio: true })
+      const paper = new Box({ width: WIDTH, height: HEIGHT, cornerRadius: [4, 4, 15, 4],
+        shadow: { x: 1, y: 9, blur: 17, color: '#3d342129' }, origin: 'center' })
+      const pin = new Ellipse({ x: WIDTH / 2 - 4, y: 13, width: 8, height: 8 })
+      const text = new Text({ x: 18, y: 37, width: WIDTH - 36, height: 104, fontSize: 17,
+        fontWeight: 600, lineHeight: 25, fontFamily: 'system-ui', fill: '#292b25', textOverflow: 'ellipsis', textWrap: 'break' })
+      const footer = new Text({ x: 18, y: 151, fontSize: 12, fill: '#4e5146', fontFamily: 'system-ui' })
+      paper.add([pin, text, footer])
+      box.add(paper)
+      box.on(PointerEvent.DOUBLE_TAP, () => openEditor(notes.value.find(item => item.id === note.id)))
+      app.tree.add(box)
+      card = { box, paper, pin, text, footer }
+      cards.set(note.id, card)
+    }
+    const color = colors[note.color]
+    card.paper.fill = color.fill
+    card.pin.fill = due(note) ? '#a43936' : color.pin
+    card.text.text = note.content
+    card.footer.text = due(note) ? '●  已到期 · 待确认' : note.confirmed_at ? '✓  已确认'
+      : note.remind_at ? clock.format(new Date(note.remind_at)) : ''
+    card.footer.fill = due(note) ? '#8e302d' : '#4e5146'
+    if (due(note) && !card.shake && !reducedMotion.matches) {
+      // 只移动内层纸张，抖动不会改变编辑框和已保存的标签坐标。
+      card.shake = card.paper.animate([{ rotation: 0 }, { rotation: -3 }, { rotation: 3 }, { rotation: -2 }, { rotation: 0 }],
+        { duration: .42, loop: true, loopDelay: 1.2 })
+    } else if ((!due(note) || reducedMotion.matches) && card.shake) {
+      card.shake.destroy()
+      card.shake = undefined
+      card.paper.rotation = 0
+    }
+  }
+}
+
+function renderPosition(note: Memo) {
+  cards.get(note.id)?.box.set({
+    x: note.x, y: note.y, rotation: note.rotation, scaleX: note.scale, scaleY: note.scale,
+  })
+}
+function openEditor(note?: Memo) {
+  if (busy.value || dialog.value?.open) return
+  error.value = ''
+  editingId.value = note?.id
+  draft.value = note
+    ? { content: note.content, color: note.color, reminder: reminderInput(note.remind_at) }
+    : { content: '', color: (Object.keys(colors) as Color[])[notes.value.length % 5]!, reminder: '' }
+  dialog.value?.showModal()
+}
+
+async function request(action: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try { await action() }
+  catch (cause) { showError(cause) }
+  finally { busy.value = false }
+}
+
+function saveNote() {
+  const original = notes.value.find(note => note.id === editingId.value)
+  const value = draft.value
+  const remind_at = original && value.reminder === reminderInput(original.remind_at)
+    ? original.remind_at : value.reminder ? new Date(`${value.reminder}:00+08:00`).toISOString() : null
+  const content = { content: value.content.trim(), color: value.color, remind_at }
+  if (!content.content) return
+  void request(async () => {
+    const columns = boardColumns()
+    let slot = 0
+    let point = gridPoint(slot, columns)
+    // 新标签错开已有标签，保留轻微倾斜的纸条效果。
+    while (notes.value.some(note => Math.abs(note.x - point.x) < WIDTH && Math.abs(note.y - point.y) < HEIGHT)) {
+      point = gridPoint(++slot, columns)
+    }
+    const note = original
+      ? await api<Memo>(`/memos/${original.id}`, 'PUT', content)
+      : await api<Memo>('/memos', 'POST', { ...content, ...point, scale: 1, rotation: Math.round(Math.random() * 14 - 7) })
+    assign(note)
+    syncCards()
+    renderPosition(note)
+    dialog.value?.close()
+    if (!original) focus(note.id)
+  })
+}
+
+function persistPositions(updates: (Position & { id: number })[], fit = false) {
+  void request(async () => {
+    try {
+      await api('/memos/layout', 'PATCH', { positions: updates })
+      for (const position of updates) {
+        const note = notes.value.find(item => item.id === position.id)
+        if (!note) continue
+        Object.assign(note, position)
+        renderPosition(note)
+      }
+      if (fit) fitBoard()
+    } catch (cause) {
+      notes.value.forEach(renderPosition)
+      throw cause
+    }
+  })
+}
+
+function fitBoard() {
+  if (!app || !notes.value.length) return
+  app.tree.zoom('fit', 42)
+  if ((app.tree.zoomLayer.scaleX ?? 1) > 1) app.tree.zoom(1)
+}
+
+function boardColumns() {
+  return Math.max(1, Math.floor(((board.value?.clientWidth ?? 800) - 56) / 248))
+}
+
+function gridPoint(index: number, columns: number) {
+  return { x: 32 + index % columns * 248, y: 32 + Math.floor(index / columns) * 210 }
+}
+
+function tidy() {
+  const columns = boardColumns()
+  persistPositions(notes.value.map((note, index) => ({
+    id: note.id, ...gridPoint(index, columns), scale: 1, rotation: 0,
+  })), true)
+}
+
+function saveTransform() {
+  const note = selected.value
+  const box = note && cards.get(note.id)?.box
+  if (!note || !box) return
+  if (busy.value) { renderPosition(note); return }
+  const scale = Math.max(.25, Math.min(4, box.scaleX ?? 1))
+  const x = Math.max(-100000, Math.min(100000, box.x ?? 0))
+  const y = Math.max(-100000, Math.min(100000, box.y ?? 0))
+  const rotation = (((box.rotation ?? 0) + 180) % 360 + 360) % 360 - 180
+  if (note.x === x && note.y === y && note.scale === scale && note.rotation === rotation) return
+  persistPositions([{ id: note.id, x, y, scale, rotation }])
+}
+
+function confirm(note: Memo) {
+  void request(async () => assign(await api<Memo>(`/memos/${note.id}/confirm`, 'POST')))
+}
+function remove() {
+  const id = editingId.value
+  if (id === undefined || !window.confirm('删除这张备忘标签及对应提醒？')) return
+  void request(async () => {
+    await api(`/memos/${id}`, 'DELETE')
+    notes.value = notes.value.filter(note => note.id !== id)
+    dialog.value?.close()
+  })
+}
+
+async function loadNotes() {
+  loading.value = true
+  error.value = ''
+  try {
+    notes.value = await api<Memo[]>('/memos')
+    syncCards()
+    notes.value.forEach(renderPosition)
+    if (props.target && cards.has(props.target)) focus(props.target)
+    else fitBoard()
+  } catch (cause) { showError(cause) }
+  finally { loading.value = false }
+}
+onMounted(() => {
+  if (!board.value) return
+  app = new App({ view: board.value, tree: { type: 'viewport' }, move: { drag: 'auto' },
+    zoom: { min: .08, max: 4 },
+    editor: { multiple: false, boxSelect: false, skewable: false, flipable: false, editSize: 'scale', stroke: '#426656',
+      circle: { width: 16, height: 16, cornerRadius: 8, fill: '#d9eadf' }, circleDirection: 'top', circleMargin: 12 } })
+  app.editor.on(EditorEvent.SELECT, () => {
+    selectedId.value = [...cards].find(([, card]) => card.box === app?.editor.element)?.[0]
+  })
+  app.editor.on(DragEvent.END, saveTransform)
+  timer = window.setInterval(() => { now.value = Date.now() }, 1000)
+  reducedMotion.addEventListener('change', syncCards)
+  void loadNotes()
+})
+onBeforeUnmount(() => {
+  window.clearInterval(timer)
+  reducedMotion.removeEventListener('change', syncCards)
+  for (const card of cards.values()) card.shake?.destroy()
+  app?.destroy()
+  app = undefined
+})
+watch(() => props.target, id => { if (id) focus(id) })
+watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { deep: true })
+</script>
+
+<template>
+  <section class="memo-wall" aria-label="个人标签墙">
+    <header class="memo-header">
+      <div>
+        <h2>我的标签墙</h2>
+        <p>{{ notes.length }} 张标签 <span v-if="pending.length" class="memo-due">· {{ pending.length }} 张待确认</span></p>
+      </div>
+      <div class="memo-actions">
+        <button v-if="notificationPermission === 'default'" type="button" @click="$emit('enableNotifications')">开启桌面通知</button>
+        <button type="button" :disabled="busy || !notes.length" @click="tidy">一键整理</button>
+        <button type="button" class="memo-primary" :disabled="loading || busy" @click="openEditor()">＋ 新建标签</button>
+      </div>
+    </header>
+    <div v-if="pending.length" class="memo-pending" aria-label="待确认提醒">
+      <button v-for="note in pending" :key="note.id" type="button" @click="focus(note.id)">● {{ note.content.slice(0, 24) }}</button>
+    </div>
+    <div class="memo-frame">
+      <div ref="board" class="memo-canvas" aria-label="可缩放和平移的备忘画布"></div>
+      <div v-if="loading || !notes.length" class="memo-empty">
+        <strong>{{ loading ? '正在加载标签…' : error ? '标签墙加载失败' : '给待办留张纸条' }}</strong>
+        <p v-if="!loading && !error">记下一件事，或设个时间提醒自己。</p>
+        <button v-if="!loading && error" type="button" @click="loadNotes">重新加载</button>
+      </div>
+      <div class="memo-zoom">
+        <button type="button" aria-label="缩小画布" @click="app?.tree.zoom('out')">−</button>
+        <button type="button" @click="fitBoard">适应画布</button>
+        <button type="button" aria-label="放大画布" @click="app?.tree.zoom('in')">＋</button>
+      </div>
+    </div>
+    <footer class="memo-footer">
+      <p>拖动空白处平移 · Ctrl / ⌘ + 滚轮缩放 · 拖拽四角缩放标签、顶部圆点旋转 · 双击编辑</p>
+      <div v-if="selected" class="memo-actions">
+        <button type="button" :disabled="busy" @click="openEditor(selected)">编辑标签</button>
+        <button v-if="due(selected)" class="memo-primary" type="button" :disabled="busy" @click="confirm(selected)">确认提醒</button>
+      </div>
+    </footer>
+    <p v-if="error" class="memo-error" role="alert">{{ error }}</p>
+
+    <dialog ref="dialog" class="memo-dialog" aria-labelledby="memo-editor-title" @cancel="error = ''">
+      <form @submit.prevent="saveNote">
+        <h3 id="memo-editor-title">{{ editingId === undefined ? '新建标签' : '编辑标签' }}</h3>
+        <label>备忘内容<textarea v-model="draft.content" autofocus required maxlength="2000" rows="5" placeholder="写下要记住的事…"></textarea></label>
+        <label>标签颜色<select v-model="draft.color"><option v-for="(color, key) in colors" :key="key" :value="key">{{ color.label }}</option></select></label>
+        <label>提醒时间（北京时间）<input v-model="draft.reminder" type="datetime-local" /></label>
+        <p v-if="error" class="memo-error" role="alert">{{ error }}</p>
+        <div class="memo-actions">
+          <button v-if="editingId !== undefined" class="memo-delete" type="button" :disabled="busy" @click="remove">删除标签</button>
+          <button type="button" :disabled="busy" @click="dialog?.close()">取消</button>
+          <button class="memo-primary" type="submit" :disabled="busy || !draft.content.trim()">保存标签</button>
+        </div>
+      </form>
+    </dialog>
+  </section>
+</template>
+
+<style scoped>
+.memo-wall { --ink: #262e26; --paper: #fcfbf6; --line: #dbdfd1; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+.memo-header, .memo-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px 22px; }
+.memo-header h2 { margin: 0 0 4px; font-size: 24px; letter-spacing: -.035em; }
+.memo-header p, .memo-footer p, .memo-empty p { margin: 0; color: #566052; font-size: 13px; }
+.memo-due, .memo-error { color: #953b31; }
+.memo-wall button { min-height: 36px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fffefa; color: var(--ink); font-weight: 600; cursor: pointer; }
+.memo-wall button:hover:not(:disabled) { border-color: #688373; }
+.memo-wall button:disabled { opacity: .55; cursor: default; }
+.memo-wall .memo-primary { background: #315949; border-color: #315949; color: white; }
+.memo-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.memo-pending { display: flex; gap: 8px; padding: 0 22px 12px; overflow: auto; }
+.memo-pending button { color: #8f3b32; background: #fbece3; white-space: nowrap; }
+.memo-frame { position: relative; min-height: 440px; height: min(53vh, 760px); isolation: isolate; border-block: 1px solid var(--line); background: radial-gradient(circle at 1px 1px, #bbc7b8 1px, transparent 1.2px) 8px 8px / 20px 20px, #eef1e8; }
+.memo-canvas { position: absolute; inset: 0; touch-action: none; }
+.memo-empty { position: absolute; top: 50%; left: 50%; width: min(83%, 390px); transform: translate(-50%, -50%); text-align: center; background: #f8faf3; border: 1px dashed #9fad99; border-radius: 16px; padding: 36px 24px; }
+.memo-empty strong { display: block; margin-bottom: 5px; font-size: 21px; }
+.memo-zoom { position: absolute; bottom: 14px; right: 14px; display: flex; gap: 3px; padding: 4px; border-radius: 11px; background: #fcfbf6; box-shadow: 0 2px 8px #35473524; }
+.memo-error { margin: 8px 22px; }
+.memo-dialog { width: min(440px, calc(100% - 28px)); padding: 23px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); color: var(--ink); box-shadow: 0 18px 55px #263d303a; }
+.memo-dialog::backdrop { background: #27372d66; }
+.memo-dialog form, .memo-dialog label { display: grid; gap: 9px; }
+.memo-dialog form { gap: 15px; }
+.memo-dialog h3 { margin: 0; font-size: 21px; }
+.memo-dialog :is(textarea, input, select) { width: 100%; border: 1px solid #b9c3b6; border-radius: 8px; padding: 8px 10px; background: #fffefa; color: var(--ink); }
+.memo-dialog .memo-actions { justify-content: flex-end; }
+.memo-dialog .memo-delete { margin-right: auto; color: #953b31; }
+@media (max-width: 640px) { .memo-header, .memo-footer { padding-inline: 12px; } .memo-frame { min-height: 340px; } }
+</style>

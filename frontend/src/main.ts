@@ -4,6 +4,6 @@ import App from './App.vue'
 import { deploymentRoutes } from './deploymentRoutes'
 import './style.css'
 
-const routes = ['login', 'work', 'task-board', 'reports', 'categories', 'meetings', 'users', 'password', 'review-config', 'review-records', 'messages', 'scheduled-tasks'].map(name => ({ path: `/${name}`, name, component: { template: '<div />' } }))
+const routes = ['login', 'work', 'task-board', 'reports', 'categories', 'meetings', 'users', 'password', 'review-config', 'review-records', 'messages', 'memos', 'scheduled-tasks'].map(name => ({ path: `/${name}`, name, component: { template: '<div />' } }))
 const router = createRouter({ history: createWebHistory(import.meta.env.BASE_URL), routes: [...routes, deploymentRoutes, { path: '/', redirect: '/work' }] })
 createApp(App).use(router).mount('#app')

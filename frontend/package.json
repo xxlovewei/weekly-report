@@ -10,8 +10,15 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@leafer-in/animate": "^2.3.4",
+    "@leafer-in/color": "^2.3.4",
+    "@leafer-in/editor": "^2.3.4",
+    "@leafer-in/resize": "^2.3.4",
+    "@leafer-in/view": "^2.3.4",
+    "@leafer-in/viewport": "^2.3.4",
     "driver.js": "1.11.0",
     "highlight.js": "11.11.1",
+    "leafer-ui": "^2.3.4",
     "vue": "^3.5.22",
     "vue-router": "^4.6.3",
     "xlsx-js-style": "1.2.0"
