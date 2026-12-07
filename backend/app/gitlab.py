@@ -167,6 +167,27 @@ def create_remote_tag(project, branch, sha, name):
     raise HTTPException(502, "GitLab 返回的标签信息与请求不符，请在仓库中核对")
 
 
+MERGE_STATUS_PENDING = {"unchecked", "checking", "preparing", "approvals_syncing", "cannot_be_merged_recheck"}
+MERGE_STATUS_ERRORS = {
+    "ci_must_pass": "GitLab 要求 CI/CD 流水线通过",
+    "ci_still_running": "GitLab CI/CD 流水线仍在运行",
+    "commits_status": "源分支不存在或没有可合并的提交",
+    "discussions_not_resolved": "GitLab 合并请求还有未解决的讨论",
+    "draft_status": "GitLab 合并请求仍是草稿",
+    "not_approved": "GitLab 合并请求尚未获得所需审批",
+    "need_rebase": "GitLab 要求源分支先变基到目标分支",
+}
+
+
+def merge_blocker(mr):
+    status = mr.get("detailed_merge_status")
+    if status == "conflict" or mr.get("has_conflicts"):
+        return "源分支和目标分支存在合并冲突"
+    if (mr.get("user") or {}).get("can_merge") is False:
+        return "当前 GitLab 令牌账号无权合并到目标分支"
+    return MERGE_STATUS_ERRORS.get(status)
+
+
 def merge_remote_branches(project, source, sha, target):
     if source == target:
         raise HTTPException(422, "源分支和目标分支必须不同")
@@ -184,28 +205,34 @@ def merge_remote_branches(project, source, sha, target):
         raise HTTPException(502, "GitLab 未返回有效的合并请求编号，请在仓库中核对")
     path = f"{requests}/{iid}"
     try:
-        # GitLab 异步计算可合并状态。只接受立即合并，避免稍后意外更新目标分支。
-        for attempt in range(5):
+        # 大型分支的可合并状态需要异步计算，避免检查期间过早关闭请求。
+        for attempt in range(11):
             mr = gitlab_request(path, token)
             status = mr.get("detailed_merge_status") or mr.get("merge_status")
-            if status not in {"unchecked", "checking", "preparing", "approvals_syncing", "cannot_be_merged_recheck"}:
+            if status not in MERGE_STATUS_PENDING:
                 break
-            if attempt < 4:
-                sleep(0.5)
-        if status == "conflict" or mr.get("has_conflicts"):
-            raise HTTPException(409, "源分支和目标分支存在合并冲突")
-        if status not in {"mergeable", "can_be_merged"}:
-            raise HTTPException(409, "GitLab 当前无法立即合并，请检查审批、流水线、分支规则或待合并提交")
+            if attempt < 10:
+                sleep(1)
+        if blocker := merge_blocker(mr):
+            raise HTTPException(409, blocker)
         try:
+            # 状态接口可能滞后。由立即合并接口执行规则校验，并锁定用户选中的源提交。
             merged = gitlab_request(f"{path}/merge", token, "PUT", sha=sha, should_remove_source_branch=False,
                                     squash=False)
         except HTTPException as error:
-            if error.status_code != 409:
+            if error.status_code not in {403, 409}:
                 raise
             mr = gitlab_request(path, token)
-            if mr.get("detailed_merge_status") == "conflict" or mr.get("has_conflicts"):
-                raise HTTPException(409, "源分支和目标分支存在合并冲突") from error
-            raise HTTPException(409, "GitLab 拒绝合并，请检查源分支是否更新及目标分支规则") from error
+            if mr.get("state") == "merged":
+                return {"iid": iid}
+            if blocker := merge_blocker(mr):
+                raise HTTPException(409, blocker) from error
+            if mr.get("sha") and mr["sha"] != sha:
+                raise HTTPException(409, "源分支的提交已更新，请重新选择") from error
+            status = mr.get("detailed_merge_status") or mr.get("merge_status") or "unknown"
+            if status in MERGE_STATUS_PENDING:
+                raise HTTPException(409, "GitLab 仍在检查合并状态，请稍后重试") from error
+            raise HTTPException(error.status_code, f"GitLab 拒绝立即合并（状态：{status}）") from error
         if merged.get("state") != "merged":
             raise HTTPException(502, "GitLab 尚未确认合并结果")
         return {"iid": iid}

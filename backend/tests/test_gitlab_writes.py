@@ -77,6 +77,33 @@ def test_remote_merge_polls_and_only_updates_target_when_mergeable(repository, s
     assert [call[2] for call in calls] == ["read", "read", "write", "write", "write", "write"]
 
 
+@pytest.mark.parametrize("checks", [6, 11])
+def test_remote_merge_waits_for_slow_checks_then_uses_immediate_merge(repository, checks):
+    statuses = [{"detailed_merge_status": "checking"}] * checks
+    if checks < 11:
+        statuses.append({"detailed_merge_status": "mergeable"})
+    calls = repository([
+        ref("feature", SOURCE_SHA), ref("main", TARGET_SHA), {"iid": 17},
+        *statuses, {"state": "merged"},
+    ])
+    assert gitlab.merge_remote_branches(PROJECT, "feature", SOURCE_SHA, "main") == {"iid": 17}
+    assert len([call for call in calls if call[:2] == ("/merge_requests/17", "GET")]) == len(statuses)
+    assert calls[-1] == ("/merge_requests/17/merge", "PUT", "write",
+                         {"sha": SOURCE_SHA, "should_remove_source_branch": False, "squash": False})
+
+
+def test_remote_merge_reports_server_policy_after_immediate_merge_refusal(repository):
+    calls = repository([
+        ref("feature", SOURCE_SHA), ref("main", TARGET_SHA), {"iid": 17},
+        {"detailed_merge_status": "mergeable"}, 405,
+        {"detailed_merge_status": "not_approved"}, {"state": "closed"},
+    ])
+    with pytest.raises(HTTPException, match="尚未获得所需审批.*已关闭") as error:
+        gitlab.merge_remote_branches(PROJECT, "feature", SOURCE_SHA, "main")
+    assert error.value.status_code == 409
+    assert calls[-1] == ("/merge_requests/17", "PUT", "write", {"state_event": "close"})
+
+
 @pytest.mark.parametrize("existing_sha", [None, SOURCE_SHA, TARGET_SHA])
 def test_remote_tag_pins_commit_and_handles_existing_tags(repository, existing_sha):
     responses = [ref("feature", SOURCE_SHA)]
