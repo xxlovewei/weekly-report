@@ -29,12 +29,11 @@ interface Commit {
   ocr_items_failed?: number | null; ocr_items_selected?: number | null
   additions?: number | null; deletions?: number | null
 }
-interface Project { project_id: number; alias: string; commits: Commit[]; positives: string[]; error: string }
-interface ProjectWithGitLab extends Project { gitlab_url?: string | null; gitlab_id?: number | null }
+interface Project { project_id: number; alias: string; commits: Commit[]; positives: string[]; error: string; project_url?: string | null }
 interface ReviewDay {
   projects: Record<string, string>; issues: Issue[]
   common_project_ids: number[]
-  summary: { commit_date: string; model: string; duration_seconds: number; projects: ProjectWithGitLab[] } | null
+  summary: { commit_date: string; model: string; duration_seconds: number; projects: Project[] } | null
 }
 const data = ref<ReviewDay | null>(null)
 const draft = ref<Record<number, { status: string; notes: string }>>({})
@@ -199,12 +198,10 @@ const dialogSeverityCounts = computed(() => severities.map(label => ({
   label, count: dialogData.value?.issues.filter(issue => issue.severity === label).length || 0,
 })))
 
-// 生成 GitLab 提交链接
-function getCommitUrl(project: ProjectWithGitLab, sha: string): string | undefined {
-  if (!project.gitlab_url || !project.gitlab_id) return undefined
-  // 移除 GitLab URL 末尾的斜杠
-  const baseUrl = project.gitlab_url.replace(/\/$/, '')
-  return `${baseUrl}/${project.gitlab_id}/-/commit/${sha}`
+// 使用仓库网页地址，保留 GitLab 子路径及多级命名空间。
+function getCommitUrl(project: Project, sha: string): string | undefined {
+  if (!project.project_url || !/^[a-f0-9]{4,64}$/i.test(sha)) return undefined
+  return `${project.project_url.replace(/\/+$/, '')}/-/commit/${sha}`
 }
 
 function selectAll(value: boolean) {

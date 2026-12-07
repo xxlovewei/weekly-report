@@ -397,16 +397,18 @@ def report_day(report_date: date, auth=Depends(active_session), db: Session = De
     gitlab_info = {}
     for project_id in all_project_ids:
         project = db.get(ReviewProject, project_id)
-        if project and project.gitlab_url and project.gitlab_id:
-            gitlab_info[project_id] = {"gitlab_url": project.gitlab_url, "gitlab_id": project.gitlab_id}
+        if project:
+            # 历史日报也使用仓库网页地址，项目 ID 仅用于 GitLab API。
+            gitlab_info[project_id] = {"project_url": project.url, "gitlab_url": project.gitlab_url,
+                                       "gitlab_id": project.gitlab_id}
     for issue in issues:
         project_id = issue["project_id"]
         if project_id not in historical and project_id not in projects:
             historical[project_id] = db.get(ReviewProject, project_id).alias
     # 展示历史日报时按登录 ID 查询当前姓名，保留原始提交人字段。
     summary_projects = [
-        {**project, "gitlab_url": gitlab_info.get(project["project_id"], {}).get("gitlab_url"),
-         "gitlab_id": gitlab_info.get(project["project_id"], {}).get("gitlab_id"), "commits": [
+        {**project, **(gitlab_info.get(project["project_id"]) or
+                       dict(project_url=None, gitlab_url=None, gitlab_id=None)), "commits": [
             {**commit, "author_name": names.get(commit["author"].lower(), commit["author"] or "无名氏")}
             for commit in project["commits"]
         ]}

@@ -181,6 +181,7 @@ def test_daily_report_is_retry_safe_and_syncs_issue_status_with_weekly_task(monk
     historical = alice.get(day).json()
     assert historical["projects"] == {str(project_id): "Demo"}
     assert historical["common_project_ids"] == []
+    assert historical["summary"]["projects"][0]["project_url"] == payload["url"]
 
     next_week = current_week() + timedelta(days=7)
     monkeypatch.setattr("app.main.current_work_week", lambda: next_week)
