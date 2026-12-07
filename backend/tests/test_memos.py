@@ -48,3 +48,51 @@ def test_private_memos_and_reminders():
     assert dispatch_due_memos() == 0
     assert owner.delete(path).status_code == 200
     assert owner.get("/api/memos").json() == []
+
+
+def test_undo_redo_snapshots_each_action_and_keeps_reminders():
+    owner, admin = client("alice"), client("admin")
+    url = "/api/memos"
+    def change(direction):
+        response = owner.post(f"{url}/history/{direction}")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    due = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    original = dict(content="旧文字", color="mint", x=50, y=40, scale=1.2, rotation=9, remind_at=due)
+    first = owner.post(url, json=original).json()
+    assert change("undo") == []
+    assert change("redo") == [first]
+    second = owner.post(url, json={**original, "content": "第二张", "remind_at": None}).json()
+    ids = [first["id"], second["id"]]
+    path = f"{url}/{ids[0]}"
+    assert owner.put(path, json=dict(content="新文字", color="#444444", remind_at=due)).status_code == 200
+    assert change("undo")[0]["content"] == "旧文字"
+    assert change("redo")[0]["content"] == "新文字"
+
+    def layout(points):
+        response = owner.patch(f"{url}/layout", json={"positions": points})
+        assert response.status_code == 200, response.text
+
+    layout([dict(id=ids[0], x=95, y=45, scale=1.5, rotation=-40)])
+    assert change("undo")[0]["rotation"] == 9
+    moved = change("redo")[0]
+    assert (moved["x"], moved["scale"], moved["rotation"]) == (95, 1.5, -40)
+    layout([dict(id=note_id, x=i * 250, y=0, scale=1, rotation=0) for i, note_id in enumerate(ids)])
+    assert [note["x"] for note in change("undo")] == [95, 50]
+    assert [note["x"] for note in change("redo")] == [0, 250]
+
+    assert dispatch_due_memos() == 1
+    confirmed = owner.post(f"{path}/confirm").json()
+    message, = owner.get("/api/notifications?kind=备忘提醒").json()["items"]
+    assert owner.delete(path).status_code == 200
+    assert owner.get("/api/notifications?kind=备忘提醒").json()["total"] == 0
+    assert admin.post(f"{url}/history/undo").json() == []
+    assert change("undo")[0] == confirmed
+    assert dispatch_due_memos() == 0
+    assert owner.get("/api/notifications?kind=备忘提醒").json()["items"] == [message]
+    assert change("redo") == [{**second, "x": 250, "y": 0, "scale": 1, "rotation": 0}]
+    assert change("undo")[0] == confirmed
+    layout([dict(id=ids[0], x=11, y=0, scale=1, rotation=0)])
+    assert change("redo")[0]["x"] == 11
+    assert change("undo")[0]["confirmed_at"] == confirmed["confirmed_at"]

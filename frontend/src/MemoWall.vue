@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { App, Box, DragEvent, PointerEvent, Rect, Text } from 'leafer-ui'
 import { EditorEvent } from '@leafer-in/editor'
 import '@leafer-in/resize'
@@ -28,6 +28,8 @@ interface Card {
 
 const WIDTH = 216, HEIGHT = 180
 const board = ref<HTMLElement>(), dialog = ref<HTMLDialogElement>()
+const menuElement = ref<HTMLElement>()
+const menu = ref<{ id: number; x: number; y: number }>()
 const notes = ref<Memo[]>([]), selectedId = ref<number>(), editingId = ref<number>()
 const selected = computed(() => notes.value.find(note => note.id === selectedId.value))
 const draft = ref({ content: '', color: '#f8eaa6', reminder: '' })
@@ -87,6 +89,7 @@ function syncCards() {
       paper.add([...rules, text, footer, tape(-13, -32), tape(WIDTH - 51, 32)])
       box.add(paper)
       box.on(PointerEvent.DOUBLE_TAP, () => openEditor(notes.value.find(item => item.id === note.id)))
+      box.on(PointerEvent.MENU, (event: PointerEvent) => openMenu(note.id, box, event))
       app.tree.add(box)
       card = { box, paper, rules, text, footer }
       cards.set(note.id, card)
@@ -222,14 +225,79 @@ function saveTransform() {
 function confirm(note: Memo) {
   void request(async () => assign(await api<Memo>(`/memos/${note.id}/confirm`, 'POST')))
 }
-function remove() {
-  const id = editingId.value
-  if (id === undefined || !window.confirm('删除这张备忘标签及对应提醒？')) return
+function remove(id: number) {
   void request(async () => {
     await api(`/memos/${id}`, 'DELETE')
     notes.value = notes.value.filter(note => note.id !== id)
-    dialog.value?.close()
+    if (dialog.value?.open && editingId.value === id) dialog.value.close()
   })
+}
+
+function removeFromEditor() {
+  if (editingId.value !== undefined && window.confirm('删除这张备忘标签及对应提醒？')) {
+    remove(editingId.value)
+  }
+}
+
+function openMenu(id: number, box: Box, event: PointerEvent) {
+  if (!app || !board.value || busy.value || dialog.value?.open) return
+  app.editor.select(box)
+  const { clientWidth, clientHeight } = board.value
+  menu.value = { id, x: Math.max(4, Math.min(event.x, clientWidth - 146)),
+    y: Math.max(4, Math.min(event.y, clientHeight - 88)) }
+  void nextTick(() => menuElement.value?.querySelector('button')?.focus())
+}
+
+function closeMenuOutside(event: Event) {
+  if (menu.value && event.target instanceof Node && !menuElement.value?.contains(event.target)) {
+    menu.value = undefined
+  }
+}
+
+function menuAction(action: 'edit' | 'delete') {
+  const id = menu.value?.id
+  menu.value = undefined
+  board.value?.focus({ preventScroll: true })
+  const note = notes.value.find(item => item.id === id)
+  if (!note) return
+  if (action === 'edit') openEditor(note)
+  else remove(note.id)
+}
+
+function useHistory(direction: 'undo' | 'redo') {
+  menu.value = undefined
+  void request(async () => {
+    const wasEmpty = !notes.value.length
+    notes.value = await api<Memo[]>(`/memos/history/${direction}`, 'POST')
+    syncCards()
+    notes.value.forEach(renderPosition)
+    if (wasEmpty) fitBoard()
+  })
+}
+
+function handleShortcut(event: KeyboardEvent) {
+  if (event.key === 'Escape' && menu.value) {
+    menu.value = undefined
+    board.value?.focus({ preventScroll: true })
+    return
+  }
+  const target = event.target
+  // 编辑框和其他输入控件保留浏览器自身的文字编辑快捷键。
+  if (event.defaultPrevented || event.isComposing || dialog.value?.open ||
+      (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select')))) return
+  if (event.altKey) return
+  const command = event.ctrlKey || event.metaKey
+  const key = event.key.toLowerCase()
+  if (command && (key === 'z' || key === 'y')) {
+    event.preventDefault()
+    if (!event.repeat && !loading.value) useHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo')
+  } else if (!command && !event.shiftKey && (key === 'delete' || key === 'backspace') && selected.value) {
+    event.preventDefault()
+    if (!event.repeat && !busy.value) {
+      menu.value = undefined
+      remove(selected.value.id)
+    }
+  }
 }
 
 async function loadNotes() {
@@ -246,7 +314,7 @@ async function loadNotes() {
 }
 onMounted(() => {
   if (!board.value) return
-  app = new App({ view: board.value, tree: { type: 'viewport' }, move: { drag: 'auto' },
+  app = new App({ view: board.value, tree: { type: 'viewport' }, pointer: { preventDefaultMenu: true }, move: { drag: 'auto' },
     zoom: { min: .08, max: 4 },
     editor: { multiple: false, boxSelect: false, skewable: false, flipable: false, editSize: 'scale', stroke: '#426656',
       circle: { width: 16, height: 16, cornerRadius: 8, fill: '#d9eadf' }, circleDirection: 'top', circleMargin: 12 } })
@@ -256,11 +324,15 @@ onMounted(() => {
   app.editor.on(DragEvent.END, saveTransform)
   timer = window.setInterval(() => { now.value = Date.now() }, 1000)
   reducedMotion.addEventListener('change', syncCards)
+  window.addEventListener('keydown', handleShortcut)
+  window.addEventListener('pointerdown', closeMenuOutside, true)
   void loadNotes()
 })
 onBeforeUnmount(() => {
   window.clearInterval(timer)
   reducedMotion.removeEventListener('change', syncCards)
+  window.removeEventListener('keydown', handleShortcut)
+  window.removeEventListener('pointerdown', closeMenuOutside, true)
   for (const card of cards.values()) card.shake?.destroy()
   app?.destroy()
   app = undefined
@@ -286,7 +358,12 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
       <button v-for="note in pending" :key="note.id" type="button" @click="focus(note.id)">● {{ note.content.slice(0, 24) }}</button>
     </div>
     <div class="memo-frame">
-      <div ref="board" class="memo-canvas" aria-label="可缩放和平移的备忘画布"></div>
+      <div ref="board" class="memo-canvas" tabindex="0" aria-label="可缩放和平移的备忘画布" @contextmenu.prevent></div>
+      <div v-if="menu" ref="menuElement" class="memo-context" role="group" aria-label="便签右键菜单"
+        :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @contextmenu.prevent>
+        <button type="button" @click="menuAction('edit')">编辑便签</button>
+        <button type="button" class="memo-context-delete" @click="menuAction('delete')">删除便签</button>
+      </div>
       <div v-if="loading || !notes.length" class="memo-empty">
         <strong>{{ loading ? '正在加载标签…' : error ? '标签墙加载失败' : '给待办留张纸条' }}</strong>
         <p v-if="!loading && !error">记下一件事，或设个时间提醒自己。</p>
@@ -299,7 +376,7 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
       </div>
     </div>
     <footer class="memo-footer">
-      <p>拖动空白处平移 · Ctrl / ⌘ + 滚轮缩放 · 拖拽四角缩放标签、顶部圆点旋转 · 双击编辑</p>
+      <p>拖动空白处平移 · Ctrl / ⌘ + 滚轮缩放 · 拖拽四角缩放标签、顶部圆点旋转 · 右键操作 · Delete / Backspace 删除所选 · Ctrl / ⌘ + Z 撤销、Y 重做</p>
       <div v-if="selected" class="memo-actions">
         <button type="button" :disabled="busy" @click="openEditor(selected)">编辑标签</button>
         <button v-if="due(selected)" class="memo-primary" type="button" :disabled="busy" @click="confirm(selected)">确认提醒</button>
@@ -315,7 +392,7 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
         <label>提醒时间（北京时间）<input v-model="draft.reminder" type="datetime-local" /></label>
         <p v-if="error" class="memo-error" role="alert">{{ error }}</p>
         <div class="memo-actions">
-          <button v-if="editingId !== undefined" class="memo-delete" type="button" :disabled="busy" @click="remove">删除标签</button>
+          <button v-if="editingId !== undefined" class="memo-delete" type="button" :disabled="busy" @click="removeFromEditor">删除标签</button>
           <button type="button" :disabled="busy" @click="dialog?.close()">取消</button>
           <button class="memo-primary" type="submit" :disabled="busy || !draft.content.trim()">保存标签</button>
         </div>
@@ -343,6 +420,9 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
 .memo-empty strong { display: block; margin-bottom: 5px; font-size: 21px; }
 .memo-zoom { position: absolute; bottom: 14px; right: 14px; display: flex; gap: 3px; padding: 4px; border-radius: 11px; background: #fcfbf6; box-shadow: 0 2px 8px #35473524; }
 .memo-error { margin: 8px 22px; }
+.memo-context { position: absolute; z-index: 2; width: 140px; padding: 4px; display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 10px; background: #fffefa; box-shadow: 0 6px 18px #273d302d; }
+.memo-context button { text-align: left; border-color: transparent; }
+.memo-context .memo-context-delete { color: #953b31; }
 .memo-dialog { width: min(440px, calc(100% - 28px)); max-height: calc(100% - 24px); padding: 23px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); color: var(--ink); box-shadow: 0 18px 55px #263d303a; }
 .memo-dialog::backdrop { background: #27372d66; }
 .memo-dialog form, .memo-dialog label { display: grid; gap: 9px; }

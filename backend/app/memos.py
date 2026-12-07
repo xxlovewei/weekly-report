@@ -2,18 +2,20 @@ from datetime import datetime, timezone
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from pydantic import AwareDatetime, Field
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .db import SessionLocal, get_db
 from .main import Input, active_session
 from .models import MemoNote, Notification, User
+from .memo_history import (MEMO_KIND, clear_message, lock_wall, memo_message, record_action,
+                           replay_action, snapshot)
 
-MEMO_KIND = "备忘提醒"
 logger = logging.getLogger(__name__)
 
 
@@ -99,29 +101,36 @@ def owned_note(db, user_id, note_id):
     return row
 
 
-def clear_message(db, row):
-    db.execute(delete(Notification).where(
-        Notification.user_id == row.user_id, Notification.event_key == f"memo:{row.id}",
-    ))
+def wall_notes(db, user_id):
+    return [serialize(row) for row in db.scalars(select(MemoNote).where(
+        MemoNote.user_id == user_id,
+    ).order_by(MemoNote.id))]
 
 
 @router.get("")
 def list_memos(auth=Depends(active_session), db: Session = Depends(get_db)):
-    return [serialize(row) for row in db.scalars(select(MemoNote).where(
-        MemoNote.user_id == auth[0].id,
-    ).order_by(MemoNote.id))]
+    return wall_notes(db, auth[0].id)
+
+
+@router.post("/history/{direction}")
+def restore_history(direction: Literal["undo", "redo"], auth=Depends(active_session), db: Session = Depends(get_db)):
+    user_id = auth[0].id
+    replay_action(db, user_id, redo=direction == "redo")
+    notes = wall_notes(db, user_id)
+    db.commit()
+    return notes
 
 
 @router.post("", status_code=201)
 def create_memo(data: NewNote, auth=Depends(active_session), db: Session = Depends(get_db)):
     user_id = auth[0].id
-    # 与同账号其他新建请求串行检查数量上限。
-    db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+    lock_wall(db, user_id)
     if len(db.scalars(select(MemoNote.id).where(MemoNote.user_id == user_id).limit(500)).all()) >= 500:
         raise HTTPException(409, "标签数量已达上限（500 张）")
     row = MemoNote(user_id=user_id, **data.model_dump())
     db.add(row)
     db.flush()
+    record_action(db, user_id, [{"id": row.id, "state": None}])
     item = serialize(row)
     db.commit()
     return item
@@ -129,23 +138,38 @@ def create_memo(data: NewNote, auth=Depends(active_session), db: Session = Depen
 
 @router.patch("/layout")
 def arrange_memos(data: Layout, auth=Depends(active_session), db: Session = Depends(get_db)):
+    user_id = auth[0].id
+    lock_wall(db, user_id)
     positions = {item.id: item for item in data.positions}
     rows = db.scalars(select(MemoNote).where(
-        MemoNote.user_id == auth[0].id, MemoNote.id.in_(positions),
+        MemoNote.user_id == user_id, MemoNote.id.in_(positions),
     ).order_by(MemoNote.id).with_for_update()).all()
     if len(rows) != len(positions):
         raise HTTPException(404, "备忘标签不存在")
+    changes = []
     for row in rows:
-        for key, value in positions[row.id].model_dump(exclude={"id"}).items():
-            setattr(row, key, value)
+        updates = {key: value for key, value in positions[row.id].model_dump(exclude={"id"}).items()
+                   if getattr(row, key) != value}
+        if updates:
+            changes.append({"id": row.id, "state": snapshot(db, row, updates)})
+            for key, value in updates.items():
+                setattr(row, key, value)
+    record_action(db, user_id, changes)
     db.commit()
     return {"ok": True}
 
 
 @router.put("/{note_id}")
 def edit_memo(note_id: int, data: NoteContent, auth=Depends(active_session), db: Session = Depends(get_db)):
-    row = owned_note(db, auth[0].id, note_id)
+    user_id = auth[0].id
+    lock_wall(db, user_id)
+    row = owned_note(db, user_id, note_id)
+    changes = [key for key in ("content", "color") if getattr(row, key) != getattr(data, key)]
     if row.remind_at != data.remind_at:
+        changes.append("reminder")
+    if changes:
+        record_action(db, user_id, [{"id": row.id, "state": snapshot(db, row, changes)}])
+    if "reminder" in changes:
         clear_message(db, row)
         row.sent_at = row.confirmed_at = None
     for key, value in data.model_dump().items():
@@ -164,7 +188,7 @@ def confirm_memo(note_id: int, auth=Depends(active_session), db: Session = Depen
     if row.confirmed_at is None:
         row.confirmed_at = now
         message = db.scalar(select(Notification).where(
-            Notification.user_id == row.user_id, Notification.event_key == f"memo:{row.id}",
+            *memo_message(row),
         ))
         if message:
             message.is_read = True
@@ -175,7 +199,10 @@ def confirm_memo(note_id: int, auth=Depends(active_session), db: Session = Depen
 
 @router.delete("/{note_id}")
 def delete_memo(note_id: int, auth=Depends(active_session), db: Session = Depends(get_db)):
-    row = owned_note(db, auth[0].id, note_id)
+    user_id = auth[0].id
+    lock_wall(db, user_id)
+    row = owned_note(db, user_id, note_id)
+    record_action(db, user_id, [{"id": row.id, "state": snapshot(db, row)}])
     clear_message(db, row)
     db.delete(row)
     db.commit()

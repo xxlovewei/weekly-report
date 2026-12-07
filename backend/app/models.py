@@ -258,3 +258,11 @@ class MemoNote(Base):
     remind_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MemoAction(Base):
+    __tablename__ = "memo_actions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    undone: Mapped[bool] = mapped_column(Boolean, default=False)
+    changes: Mapped[list] = mapped_column(JSON)
