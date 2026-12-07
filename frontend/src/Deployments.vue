@@ -43,7 +43,8 @@ const overview = ref<Overview>({ projects: [], history_projects: [], sites: {}, 
 const planList = ref<PlanPage>({ items: [], total: 0, page: 1, page_size: 20 }), memos = ref<Memo[]>([])
 const pageCount = computed(() => Math.max(1, Math.ceil(planList.value.total / planList.value.page_size)))
 const detail = ref<Detail | null>(null), removedIds = ref<number[]>([])
-const operation = ref<'edit' | 'result'>('edit'), actionPlan = ref<Plan | null>(null)
+type PlanOperation = 'edit' | 'history-refs' | 'result'
+const operation = ref<PlanOperation>('edit'), actionPlan = ref<Plan | null>(null)
 const schedule = ref(''), detailContent = ref(''), actual = ref(''), outcome = ref<'succeeded' | 'failed' | ''>('')
 const editNumber = ref(''), editBranch = ref<GitLabRef | null>(null), editTag = ref<GitLabRef | null>(null)
 const editBranchPicker = ref<InstanceType<typeof GitLabRefPicker> | null>(null), editTagPicker = ref<InstanceType<typeof GitLabRefPicker> | null>(null)
@@ -283,7 +284,7 @@ async function showItemInfo(item: Item, event: MouseEvent) {
   ], { duration: 800, easing: 'cubic-bezier(0.2, 0.75, 0.25, 1)' })
 }
 
-async function openOperation(plan: Plan, next: 'edit' | 'result') {
+async function openOperation(plan: Plan, next: PlanOperation) {
   operation.value = next; actionPlan.value = plan; error.value = ''
   schedule.value = dateInput(plan.scheduled_at); detailContent.value = plan.upgrade_content
   editNumber.value = plan.version.number
@@ -298,22 +299,27 @@ function saveOperation() {
     const plan = actionPlan.value
     if (!plan) return
     const path = `/deployments/plans/${plan.id}`
-    if (operation.value === 'edit') {
+    if (operation.value !== 'result') {
       if (editBranchPicker.value?.hasUnselectedText()) throw new Error('请从 GitLab 查询结果中选择分支，或清空分支')
       if (editTagPicker.value?.hasUnselectedText()) throw new Error('请从 GitLab 查询结果中选择标签，或清空标签')
-      const version = { number: editNumber.value, branch: editBranch.value?.name ?? null, sha: editBranch.value?.sha || null,
+      const refs = { branch: editBranch.value?.name ?? null, sha: editBranch.value?.sha || null,
         tag: editTag.value?.name ?? null, tag_sha: editTag.value?.sha || null }
-      const changed = version.number !== plan.version.number || version.branch !== plan.version.branch
-        || version.sha !== plan.version.sha || version.tag !== plan.version.tag || version.tag_sha !== plan.version.tag_sha
-      await api(`${path}/schedule`, 'PATCH', { revision: plan.revision, scheduled_at: datePayload(schedule.value), upgrade_content: detailContent.value,
-        ...(changed ? { version } : {}) })
+      if (operation.value === 'history-refs') {
+        await api(`${path}/history-refs`, 'PATCH', { revision: plan.revision, ...refs })
+      } else {
+        const changed = editNumber.value !== plan.version.number || refs.branch !== plan.version.branch
+          || refs.sha !== plan.version.sha || refs.tag !== plan.version.tag || refs.tag_sha !== plan.version.tag_sha
+        await api(`${path}/schedule`, 'PATCH', { revision: plan.revision, scheduled_at: datePayload(schedule.value), upgrade_content: detailContent.value,
+          ...(changed ? { version: { number: editNumber.value, ...refs } } : {}) })
+      }
     } else if (outcome.value) {
       try { await api(`${path}/result`, 'POST', { revision: plan.revision, result: outcome.value, actual_at: datePayload(actual.value) }) }
       catch (cause) { await loadTab(); throw cause }
     } else return
     operationDialog.value?.close()
     await loadTab()
-    feedback.value = operation.value === 'edit' ? '计划已修改' : '发版结果已保存'
+    feedback.value = operation.value === 'history-refs' ? '历史记录的 GitLab 引用已更新'
+      : operation.value === 'edit' ? '计划已修改' : '发版结果已保存'
   })
 }
 function deletePlan(plan: Plan) {
@@ -545,13 +551,17 @@ async function saveForm() {
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg>
                   </button>
                 </template>
+                <button v-else-if="admin" type="button" class="mini-button release-action-icon" title="修改 GitLab 分支和标签"
+                  aria-label="修改 GitLab 分支和标签" :disabled="busy" @click="openOperation(row, 'history-refs')">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4-.8L20 7l-4-4L4.8 15z" /></svg>
+                </button>
                 <span v-if="row.status !== 'baseline'" class="release-check-trigger" :title="row.checklist_count === 0 ? '无需检查' : undefined"
                   :tabindex="row.checklist_count === 0 ? 0 : undefined">
                   <button type="button" class="mini-button" :disabled="busy || row.checklist_count === 0" @click="openDetail(row.id)">备忘检查</button>
                 </span>
                 <button v-if="admin && isEditable(row)" type="button" class="mini-button release-confirm-button" :disabled="busy || !row.can_confirm"
                   :title="row.can_confirm ? undefined : '先完成清单中的所有保留项'" @click="openOperation(row, 'result')">确认发版</button>
-                <span v-if="row.status === 'baseline'" class="release-muted">—</span>
+                <span v-if="row.status === 'baseline' && !admin" class="release-muted">—</span>
               </div></td>
             </tr>
             <tr v-if="!planList.items.length"><td colspan="9" class="empty">暂无符合条件的发版计划</td></tr>
@@ -714,18 +724,20 @@ async function saveForm() {
 
   <dialog ref="operationDialog" class="review-dialog summary-dialog release-dialog" aria-labelledby="release-operation-title" @close="actionPlan = null">
     <form v-if="actionPlan" class="stack-form" @submit.prevent="saveOperation">
-      <header class="release-dialog-header"><h2 id="release-operation-title">{{ operation === 'edit' ? '修改发版计划' : '确认发版' }}</h2><button type="button" class="mini-button release-dialog-close" aria-label="关闭" @click="operationDialog?.close()">×</button></header>
+      <header class="release-dialog-header"><h2 id="release-operation-title">{{ operation === 'history-refs' ? '修改历史发版记录' : operation === 'edit' ? '修改发版计划' : '确认发版' }}</h2><button type="button" class="mini-button release-dialog-close" aria-label="关闭" @click="operationDialog?.close()">×</button></header>
       <p>{{ actionPlan.project_name }} · {{ siteName(actionPlan.site) }} · {{ actionPlan.version.number }}</p>
-      <template v-if="operation === 'edit'">
-        <div class="release-form-row">
+      <template v-if="operation !== 'result'">
+        <div v-if="operation === 'edit'" class="release-form-row">
           <label v-if="actionPlan.status === 'draft'">版本号<input v-model.trim="editNumber" type="text" pattern="(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)" maxlength="40" required /></label>
           <label>计划日期（北京时间）<input v-model="schedule" type="date" required /></label>
         </div>
         <div class="release-form-row">
-          <GitLabRefPicker ref="editBranchPicker" v-model="editBranch" :project-id="actionPlan.project_id" kind="branches" :disabled="busy" />
-          <GitLabRefPicker ref="editTagPicker" v-model="editTag" :project-id="actionPlan.project_id" kind="tags" :disabled="busy" />
+          <GitLabRefPicker ref="editBranchPicker" v-model="editBranch" :project-id="actionPlan.project_id"
+            :history-plan-id="operation === 'history-refs' ? actionPlan.id : undefined" kind="branches" :disabled="busy" />
+          <GitLabRefPicker ref="editTagPicker" v-model="editTag" :project-id="actionPlan.project_id"
+            :history-plan-id="operation === 'history-refs' ? actionPlan.id : undefined" kind="tags" :disabled="busy" />
         </div>
-        <label>升级内容<textarea v-model="detailContent" rows="4" wrap="soft" /></label>
+        <label v-if="operation === 'edit'">升级内容<textarea v-model="detailContent" rows="4" wrap="soft" /></label>
       </template>
       <template v-else>
         <fieldset class="release-fieldset release-outcomes">

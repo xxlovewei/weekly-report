@@ -13,7 +13,7 @@ from .deploy_models import DeploymentItem, DeploymentMemo, DeploymentMemoTarget,
 from . import gitlab
 from .gitlab import SHA_PATTERN, gitlab_refs, gitlab_repository
 from .main import Input, active_session, admin, current_work_week, lock_task_changes, week_row
-from .models import BoardTaskDetail, Notification, Task, TaskPlan, Week
+from .models import BoardTaskDetail, Notification, ReviewProject, Task, TaskPlan, Week
 from .reviews import active_projects, get_active_project
 from .task_board import add_inbox_card, attach_detail, board_detail, delete_detail, progress_status, put_at_top, update_detail_status
 
@@ -96,6 +96,10 @@ class ScheduleInput(RevisionInput):
     scheduled_at: AwareDatetime
     upgrade_content: str | None = None
     version: VersionInput | None = None
+
+
+class HistoryRefsInput(VersionRefsInput, RevisionInput):
+    pass
 
 
 class ChecklistInput(RevisionInput):
@@ -493,6 +497,49 @@ def get_plan(db, plan_id):
 @router.get("/plans/{plan_id}")
 def plan_details(plan_id: int, auth=Depends(active_session), db: Session = Depends(get_db)):
     return plan_json(get_plan(db, plan_id), details=True, actor=auth[0])
+
+
+def history_plan(db, plan_id):
+    plan = get_plan(db, plan_id)
+    if plan.status not in HISTORY_STATES:
+        raise HTTPException(409, "当前记录不属于发版历史")
+    return plan
+
+
+@router.get("/plans/{plan_id}/history-refs/{kind}")
+def history_refs(plan_id: int, kind: Literal["branches", "tags"], search: str = Query(default="", max_length=1000),
+                 page: int = Query(default=1, ge=1), _=Depends(admin), db: Session = Depends(get_db)):
+    plan = history_plan(db, plan_id)
+    # 停用项目仍可维护已有历史记录的引用。
+    return gitlab_refs(db.get(ReviewProject, plan.project_id), kind, search=search, page=page)
+
+
+@router.patch("/plans/{plan_id}/history-refs")
+def update_history_refs(plan_id: int, data: HistoryRefsInput, actor=Depends(admin), db: Session = Depends(get_db)):
+    plan = history_plan(db, plan_id)
+    if plan.revision != data.revision:
+        raise HTTPException(409, "记录内容已变化，请重新载入")
+    project = db.get(ReviewProject, plan.project_id)
+    mapping = (project.gitlab_url, project.gitlab_id, project.url)
+    current = plan_version_json(plan)
+    # PATCH 只更新传入的引用；显式传 null 时才清空该引用。
+    unchanged = {}
+    for name, sha in (("branch", "sha"), ("tag", "tag_sha")):
+        if name not in data.model_fields_set and sha not in data.model_fields_set:
+            unchanged.update({name: current[name], sha: current[sha]})
+    refs = resolve_version_refs(project, data.model_copy(update=unchanged), current)
+    db.expire_all()
+    lock_task_changes(db)
+    plan = history_plan(db, plan_id)
+    if plan.revision != data.revision:
+        raise HTTPException(409, "记录内容已变化，请重新载入")
+    project = db.get(ReviewProject, plan.project_id)
+    if mapping != (project.gitlab_url, project.gitlab_id, project.url):
+        raise HTTPException(409, "项目配置已变化，请重新选择")
+    save_plan_refs(plan, refs)
+    plan.revision += 1
+    db.commit()
+    return plan_json(plan, details=True, actor=actor)
 
 
 def editable_plan(db, plan_id, revision):

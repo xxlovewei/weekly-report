@@ -5,7 +5,7 @@ import { api } from './api'
 type GitLabRef = { name: string; sha: string }
 type RefPage = { items: GitLabRef[]; has_more: boolean }
 type ReviewRepository = { url: string; gitlab_url: string | null; gitlab_id: number | null }
-const props = defineProps<{ projectId?: number; kind: 'branches' | 'tags'; disabled?: boolean; reviewProject?: ReviewRepository; label?: string }>()
+const props = defineProps<{ projectId?: number; historyPlanId?: number; kind: 'branches' | 'tags'; disabled?: boolean; reviewProject?: ReviewRepository; label?: string }>()
 const selected = defineModel<GitLabRef | null>({ default: null })
 const branches = defineModel<string[]>('branches', { default: () => [] })
 const label = computed(() => props.label ?? (props.reviewProject ? '审查的分支名' : props.kind === 'branches' ? 'GitLab 分支' : 'GitLab 标签'))
@@ -34,7 +34,9 @@ async function fetchOptions(page: number) {
   try {
     const result = props.reviewProject
       ? await api<RefPage>('/reviews/gitlab/branches', 'POST', { ...props.reviewProject, search: query, page })
-      : await api<RefPage>(`/deployments/projects/${props.projectId}/${props.kind}?${params}`)
+      : await api<RefPage>(props.historyPlanId
+          ? `/deployments/plans/${props.historyPlanId}/history-refs/${props.kind}?${params}`
+          : `/deployments/projects/${props.projectId}/${props.kind}?${params}`)
     // 连续筛选或关闭弹窗后，忽略较早请求的结果。
     if (request !== requestId) return
     const seen = new Set(page > 1 ? options.value.map(option => option.name) : [])

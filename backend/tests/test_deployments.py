@@ -8,6 +8,8 @@ import pytest
 
 from tests.test_api import clean_db, client
 from app import deployments, gitlab
+from app.db import SessionLocal
+from app.models import ReviewProject
 
 ROOT = "/api/deployments"
 
@@ -233,6 +235,44 @@ def test_deleting_memo_withdraws_open_checks_and_preserves_history(gitlab_main):
     assert all(card["deployment_plan_id"] != shanghai["id"] for card in alice.get("/api/board-tasks").json()["tasks"])
     another, = create_plan(operator, project, version, "wuhan")
     assert another["checklist_count"] == 0
+
+
+@pytest.mark.parametrize("status", ["baseline", "succeeded", "failed"])
+def test_history_ref_edits_only_change_the_current_record(gitlab_main, status):
+    operator = client("admin")
+    project = project_for(operator)
+    version = version_for(operator, project, "1.0.0")
+    baseline = operator.post(f"{ROOT}/baselines", json={
+        "project_id": project, "version_id": version, "sites": ["wuhan", "beijing"],
+    })
+    assert baseline.status_code == 201, baseline.text
+    record, other = baseline.json()
+    if status != "baseline":
+        # 同一引用编辑接口适用于成功和回滚记录。
+        with SessionLocal() as db:
+            db.get(deployments.DeploymentPlan, record["id"]).status = status
+            db.commit()
+    before = details(operator, record)
+    with SessionLocal() as db:
+        db.get(ReviewProject, project).active = False
+        db.commit()
+    path = f"{ROOT}/plans/{record['id']}/history-refs"
+    payload = {"revision": before["revision"], "branch": "release", "tag": "v1.0.0"}
+    assert client("alice").patch(path, json=payload).status_code == 403
+    assert operator.patch(path, json={**payload, "upgrade_content": "篡改说明"}).status_code == 422
+    response = operator.patch(path, json=payload)
+    assert response.status_code == 200, response.text
+    after = response.json()
+    assert after["version"]["branch"] == "release"
+    assert after["version"]["tag"] == "v1.0.0"
+    assert after["version"]["number"] == before["version"]["number"]
+    assert {key: value for key, value in after.items() if key not in {"version", "revision"}} == {
+        key: value for key, value in before.items() if key not in {"version", "revision"}
+    }
+    assert details(operator, other)["version"]["branch"] == "main"
+    assert operator.patch(path, json=payload).status_code == 409
+    cleared = operator.patch(path, json={"revision": after["revision"], "tag": None}).json()
+    assert cleared["version"]["branch"] == "release" and cleared["version"]["tag"] is None
 
 
 def test_plan_filters_and_pagination_keep_open_plans_before_history(gitlab_main):
