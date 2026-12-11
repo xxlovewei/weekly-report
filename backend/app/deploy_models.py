@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, JSON, String, Text, UniqueConstraint, func, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, JSON, LargeBinary, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, backref, mapped_column, relationship
 
 from .db import Base
@@ -65,6 +65,19 @@ class DeploymentMemo(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     targets: Mapped[list["DeploymentMemoTarget"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
+    attachments: Mapped[list["DeploymentMemoAttachment"]] = relationship(
+        cascade="all, delete-orphan", order_by="DeploymentMemoAttachment.id")
+
+
+class DeploymentMemoAttachment(Base):
+    __tablename__ = "deployment_memo_attachments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    memo_id: Mapped[int] = mapped_column(ForeignKey("deployment_memos.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    size: Mapped[int]
+    # 列表与编辑只读取附件信息，下载时才读取文件内容。
+    content: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
 
 
 class DeploymentMemoTarget(Base):

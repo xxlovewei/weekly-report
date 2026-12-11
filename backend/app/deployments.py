@@ -1,15 +1,17 @@
+from base64 import b64decode
+from binascii import Error as Base64Error
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Literal
 from urllib.error import URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import AwareDatetime, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import AwareDatetime, Field, field_validator
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from .db import get_db
-from .deploy_models import DeploymentItem, DeploymentMemo, DeploymentMemoTarget, DeploymentPlan, DeploymentVersion
+from .deploy_models import DeploymentItem, DeploymentMemo, DeploymentMemoAttachment, DeploymentMemoTarget, DeploymentPlan, DeploymentVersion
 from . import gitlab
 from .gitlab import SHA_PATTERN, gitlab_refs, gitlab_repository
 from .main import Input, active_session, admin, current_work_week, lock_task_changes, week_row
@@ -30,6 +32,9 @@ NETWORKS = {"internal": "内服网", "external": "外服网", "dedicated": "专�
 OPEN_STATES = ("draft", "ready")
 DEPLOYED_STATES = ("baseline", "succeeded")
 HISTORY_STATES = (*DEPLOYED_STATES, "failed")
+MEMO_NOTES_LIMIT = 5000
+MEMO_ATTACHMENT_COUNT = 5
+MEMO_ATTACHMENT_BYTES = 10 * 1024 * 1024
 VersionNumber = Annotated[str, Field(max_length=40, pattern=r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")]
 
 
@@ -81,11 +86,25 @@ class BaselineInput(TargetsInput):
     deployed_at: AwareDatetime | None = None
 
 
+class MemoAttachmentInput(Input):
+    name: str
+    content: str
+
+
 class MemoInput(Input):
     project_id: int
     title: str = Field(min_length=1, max_length=180)
-    notes: str = Field(default="", max_length=5000)
+    notes: str = Field(default="", max_length=MEMO_NOTES_LIMIT)
     sites: list[str] | None = Field(default=None, min_length=1, max_length=18)
+    attachments: list[MemoAttachmentInput] = Field(default_factory=list, max_length=MEMO_ATTACHMENT_COUNT)
+    remove_attachment_ids: list[int] = Field(default_factory=list, max_length=MEMO_ATTACHMENT_COUNT)
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def validate_notes(cls, value):
+        if isinstance(value, str) and len(value) > MEMO_NOTES_LIMIT:
+            raise HTTPException(422, f"备注最多可填写 {MEMO_NOTES_LIMIT} 个字符")
+        return value
 
 
 class RevisionInput(Input):
@@ -803,6 +822,33 @@ def cancel_plan(plan_id: int, data: RevisionInput, actor=Depends(admin), db: Ses
     return plan_json(plan, details=True, actor=actor)
 
 
+def update_memo_attachments(memo, data):
+    removed_ids = set(data.remove_attachment_ids)
+    if removed_ids - {attachment.id for attachment in memo.attachments}:
+        raise HTTPException(422, "要移除的附件不属于此备忘，请刷新后重试")
+    kept = [attachment for attachment in memo.attachments if attachment.id not in removed_ids]
+    if len(kept) + len(data.attachments) > MEMO_ATTACHMENT_COUNT:
+        raise HTTPException(422, f"每条备忘最多可保存 {MEMO_ATTACHMENT_COUNT} 个附件")
+    remaining = MEMO_ATTACHMENT_BYTES - sum(attachment.size for attachment in kept)
+    added = []
+    for upload in data.attachments:
+        name = upload.name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if not name or name in (".", "..") or len(name) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in name):
+            raise HTTPException(422, "附件文件名无效或超过 255 个字符")
+        # 先限制编码长度，再校验解码后的实际字节数。
+        if len(upload.content) > ((remaining + 2) // 3) * 4:
+            raise HTTPException(422, "附件总大小不能超过 10 MB")
+        try:
+            content = b64decode(upload.content, validate=True)
+        except (Base64Error, ValueError) as exc:
+            raise HTTPException(422, "附件内容无效") from exc
+        if len(content) > remaining:
+            raise HTTPException(422, "附件总大小不能超过 10 MB")
+        remaining -= len(content)
+        added.append(DeploymentMemoAttachment(name=name, size=len(content), content=content))
+    memo.attachments[:] = [*kept, *added]
+
+
 def memo_json(db, memo):
     relevant = db.execute(select(DeploymentItem, DeploymentPlan).join(DeploymentPlan)
                           .where(DeploymentItem.memo_id == memo.id, DeploymentPlan.status.in_(("ready", "succeeded")))).all()
@@ -828,7 +874,8 @@ def memo_json(db, memo):
                         "can_complete": bool(plan and plan.status == "ready" and item.card_id)})
     return {"id": memo.id, "project_id": memo.project_id, "title": memo.title, "notes": memo.notes, "network": memo.network,
             "version": version_json(memo.version), "done": all(target["done"] for target in targets),
-            "created_at": memo.created_at, "targets": targets}
+            "created_at": memo.created_at, "targets": targets,
+            "attachments": [{"id": file.id, "name": file.name, "size": file.size} for file in memo.attachments]}
 
 
 @router.get("/memos")
@@ -836,7 +883,8 @@ def list_memos(user_id: int | None = None, auth=Depends(active_session), db: Ses
     owner_id = user_id or auth[0].id
     if owner_id != auth[0].id and not auth[0].has_role("admin"):
         raise HTTPException(403, "仅管理员可查看其他人的备忘")
-    rows = db.scalars(select(DeploymentMemo).where(DeploymentMemo.author_id == owner_id,
+    rows = db.scalars(select(DeploymentMemo).options(selectinload(DeploymentMemo.attachments))
+                      .where(DeploymentMemo.author_id == owner_id,
                                                  DeploymentMemo.deleted_at.is_(None)).order_by(DeploymentMemo.id.desc()))
     return [memo_json(db, memo) for memo in rows]
 
@@ -848,6 +896,22 @@ def own_memo(db, memo_id, actor):
     return memo
 
 
+@router.get("/memos/{memo_id}/attachments/{attachment_id}")
+def download_memo_attachment(memo_id: int, attachment_id: int, auth=Depends(active_session),
+                             db: Session = Depends(get_db)):
+    actor = auth[0]
+    memo = db.get(DeploymentMemo, memo_id)
+    if memo is None or memo.deleted_at is not None or (memo.author_id != actor.id and not actor.has_role("admin")):
+        raise HTTPException(404, "备忘附件不存在")
+    attachment = db.get(DeploymentMemoAttachment, attachment_id)
+    if attachment is None or attachment.memo_id != memo.id:
+        raise HTTPException(404, "备忘附件不存在")
+    return Response(attachment.content, media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(attachment.name, safe='')}",
+        "Cache-Control": "private, no-store",
+    })
+
+
 @router.post("/memos", status_code=201)
 def create_memo(data: MemoInput, auth=Depends(active_session), db: Session = Depends(get_db)):
     lock_task_changes(db)
@@ -856,6 +920,7 @@ def create_memo(data: MemoInput, auth=Depends(active_session), db: Session = Dep
     memo = DeploymentMemo(project_id=project.id, author_id=auth[0].id, title=data.title,
                           notes=data.notes, network=project.deployment_network,
                           targets=[DeploymentMemoTarget(site=site) for site in sites])
+    update_memo_attachments(memo, data)
     db.add(memo)
     db.commit()
     return memo_json(db, memo)
@@ -873,6 +938,8 @@ def edit_memo(memo_id: int, data: MemoInput, auth=Depends(active_session), db: S
     sites = set(checked_sites(project, data.sites))
     if memo.network != project.deployment_network:
         raise HTTPException(409, "项目的部署网络已变化，请在当前网络下新增备忘")
+    if data.attachments or data.remove_attachment_ids:
+        update_memo_attachments(memo, data)
     memo.title, memo.notes = data.title, data.notes
     old_sites = {target.site for target in memo.targets}
     memo.targets[:] = [target for target in memo.targets if target.site in sites]

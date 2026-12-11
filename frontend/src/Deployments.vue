@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
-import { api } from './api'
+import { api, base64 } from './api'
 import { deploymentLocation, type DeploymentSection } from './deploymentRoutes'
 import GitLabRefPicker from './GitLabRefPicker.vue'
 import { deploymentMemoNotes } from './deploymentMemoNotes'
@@ -26,7 +26,8 @@ interface Detail extends Plan { items: Item[] }
 interface PlanPage { items: Plan[]; total: number; page: number; page_size: number }
 interface Target { project_id: number; site: string; current?: Plan; planned?: Plan }
 interface MemoTarget { site: string; done: boolean; item_id: number | null; plan_id: number | null; can_complete: boolean; baseline_covered: boolean }
-interface Memo { id: number; project_id: number; title: string; notes: string; version: Version | null; network: string; done: boolean; targets: MemoTarget[] }
+interface MemoAttachment { id: number; name: string; size: number }
+interface Memo { id: number; project_id: number; title: string; notes: string; version: Version | null; network: string; done: boolean; targets: MemoTarget[]; attachments: MemoAttachment[] }
 interface Overview { projects: Project[]; history_projects: { id: number; name: string }[]; sites: Record<string, string>; networks: Record<string, string>; targets: Target[] }
 type FormMode = 'plan' | 'baseline' | 'memo'
 type PlanScope = 'open' | 'history'
@@ -74,6 +75,15 @@ const memoCode = shallowRef<typeof import('./ReviewCode.vue')['default'] | null>
 const mode = ref<FormMode>('memo'), editingMemo = ref<number | null>(null)
 const projectId = ref<number | null>(null), versionId = ref<number | null>(null), sites = ref<string[]>([])
 const title = ref(''), notes = ref(''), timestamp = ref(''), upgradeContent = ref('')
+const memoNotesLimit = 5000
+const attachmentLimit = 5
+const attachmentBytesLimit = 10 * 1024 * 1024
+const memoNotesLength = computed(() => Array.from(notes.value).length)
+const memoNotesTooLong = computed(() => memoNotesLength.value > memoNotesLimit)
+const keptAttachments = ref<MemoAttachment[]>([]), removedAttachmentIds = ref<number[]>([])
+const pendingAttachments = ref<File[]>([])
+const attachmentError = ref('')
+const draggingFiles = ref(false)
 const versions = ref<Version[]>([])
 const newVersion = ref(false), number = ref('')
 const branch = ref<GitLabRef | null>(null), tag = ref<GitLabRef | null>(null)
@@ -396,6 +406,11 @@ function openForm(next: FormMode, memo?: Memo) {
   mode.value = next; editingMemo.value = memo?.id ?? null
   projectId.value = memo?.project_id ?? configured.value[0]?.id ?? null
   title.value = memo?.title || ''; notes.value = memo?.notes || ''
+  keptAttachments.value = [...(memo?.attachments ?? [])]
+  removedAttachmentIds.value = []
+  pendingAttachments.value = []
+  attachmentError.value = ''
+  draggingFiles.value = false
   sites.value = memo ? memo.targets.map(item => item.site)
     : (next === 'memo' || project.value?.sites.length === 1) ? [...(project.value?.sites || [])] : []
   timestamp.value = next === 'plan' ? dateInput(null) : ''; upgradeContent.value = ''
@@ -405,6 +420,37 @@ function openForm(next: FormMode, memo?: Memo) {
     if (next !== 'memo') await loadOverview()
     await loadVersions()
   })
+}
+function memoAttachmentUrl(memoId: number, attachmentId: number) {
+  return `${import.meta.env.BASE_URL}api/deployments/memos/${memoId}/attachments/${attachmentId}`
+}
+function addMemoFiles(files: FileList | null) {
+  if (busy.value || !files?.length) return
+  const nextFiles = [...pendingAttachments.value, ...Array.from(files)]
+  if (keptAttachments.value.length + nextFiles.length > attachmentLimit) {
+    attachmentError.value = `每条备忘最多可保存 ${attachmentLimit} 个附件，本次选择未添加。`
+    return
+  }
+  if ([...keptAttachments.value, ...nextFiles].reduce((total, file) => total + file.size, 0) > attachmentBytesLimit) {
+    attachmentError.value = '附件总大小不能超过 10 MB，本次选择未添加。'
+    return
+  }
+  pendingAttachments.value = nextFiles
+  attachmentError.value = ''
+}
+function selectMemoFiles(event: Event) {
+  const input = event.target as HTMLInputElement
+  addMemoFiles(input.files)
+  input.value = ''
+}
+function dropMemoFiles(event: DragEvent) {
+  draggingFiles.value = false
+  addMemoFiles(event.dataTransfer?.files ?? null)
+}
+function removeMemoAttachment(file: MemoAttachment) {
+  keptAttachments.value = keptAttachments.value.filter(item => item.id !== file.id)
+  removedAttachmentIds.value.push(file.id)
+  attachmentError.value = ''
 }
 function newVersionPayload() {
   if (branchPicker.value?.hasUnselectedText()) throw new Error('请从 GitLab 查询结果中选择分支，或清空分支')
@@ -428,14 +474,18 @@ async function fetchCommitMessages() {
   })
 }
 async function saveForm() {
+  if (mode.value === 'memo' && memoNotesTooLong.value) return
   await run(async () => {
     const targetSites = project.value?.level === 'national' ? project.value.sites : sites.value
     if (!projectId.value || !targetSites.length) throw new Error('请至少选择一个适用机房')
     const payload = { project_id: projectId.value, sites: targetSites }
     if (mode.value === 'memo') {
       const root = '/deployments/memos'
+      const attachments = await Promise.all(pendingAttachments.value.map(async file => ({
+        name: file.name, content: base64(new Uint8Array(await file.arrayBuffer())),
+      })))
       await api(editingMemo.value ? `${root}/${editingMemo.value}` : root, editingMemo.value ? 'PUT' : 'POST',
-        { ...payload, title: title.value, notes: notes.value })
+        { ...payload, title: title.value, notes: notes.value, attachments, remove_attachment_ids: removedAttachmentIds.value })
       await showSection('memos')
       feedback.value = '备忘已保存'
     } else {
@@ -582,6 +632,9 @@ async function saveForm() {
           <h3>{{ memo.title }}</h3>
           <p class="release-muted">{{ projectName(memo.project_id) }} · {{ networkName(memo.network) }} · {{ memo.done ? '已完成' : '未完成' }}<span v-if="memo.version"> · 已归档至 {{ memo.version.number }}</span></p>
           <p v-if="memo.notes" class="release-notes">{{ memo.notes }}</p>
+          <ul v-if="memo.attachments.length" class="release-attachments" aria-label="备忘附件">
+            <li v-for="file in memo.attachments" :key="file.id"><a :href="memoAttachmentUrl(memo.id, file.id)">{{ file.name }}</a></li>
+          </ul>
         </div>
         <div class="release-memo-actions">
           <button v-if="!readOnlyMemos && !memo.version" class="mini-button" :disabled="busy || !configured.some(p => p.id === memo.project_id && p.network === memo.network)" @click="openForm('memo', memo)">编辑</button>
@@ -601,7 +654,7 @@ async function saveForm() {
     </template>
   </section>
 
-  <dialog ref="editor" class="review-dialog summary-dialog release-dialog" aria-labelledby="release-editor-title">
+  <dialog ref="editor" class="review-dialog summary-dialog release-dialog" aria-labelledby="release-editor-title" @cancel="busy && $event.preventDefault()">
     <form class="stack-form" @submit.prevent="saveForm">
       <h2 id="release-editor-title">{{ formTitle }}</h2>
       <label>项目<select v-model="projectId" required :disabled="busy || editingMemo !== null" @change="changeProject">
@@ -639,7 +692,34 @@ async function saveForm() {
       </fieldset>
       <template v-if="mode === 'memo'">
         <label>任务名称<input v-model.trim="title" required maxlength="180" /></label>
-        <label>备注<textarea v-model="notes" rows="4" maxlength="5000" placeholder="记录配置修改、SQL 执行或其他上线操作" /></label>
+        <label>备注<textarea v-model="notes" rows="4" :disabled="busy" :aria-invalid="memoNotesTooLong"
+          aria-describedby="release-memo-notes-count" placeholder="记录配置修改、SQL 执行或其他上线操作" /></label>
+        <p id="release-memo-notes-count" :class="memoNotesTooLong ? 'review-error' : 'release-muted'" aria-live="polite">
+          {{ memoNotesLength }} / {{ memoNotesLimit }} 字符<span v-if="memoNotesTooLong">，已超出 {{ memoNotesLength - memoNotesLimit }} 个字符，请缩短后保存。</span>
+        </p>
+        <fieldset class="release-fieldset">
+          <legend>附件</legend>
+          <div class="release-dropzone" :class="{ 'release-dropzone-active': draggingFiles }"
+            @dragover.prevent="draggingFiles = !busy && ($event.dataTransfer?.types.includes('Files') ?? false)"
+            @dragleave="draggingFiles = false" @drop.prevent="dropMemoFiles">
+            <p id="release-memo-file-help">点击选择或拖拽文件到此处。最多 {{ attachmentLimit }} 个文件，总大小不超过 10 MB。</p>
+            <input type="file" multiple aria-label="选择备忘附件" aria-describedby="release-memo-file-help"
+              :disabled="busy" @change="selectMemoFiles" />
+          </div>
+          <p v-if="attachmentError" class="review-error" role="alert">{{ attachmentError }}</p>
+          <ul v-if="keptAttachments.length || pendingAttachments.length" class="release-attachments">
+            <li v-for="file in keptAttachments" :key="file.id">
+              <span>{{ file.name }}</span>
+              <button type="button" class="mini-button" :disabled="busy" :aria-label="`移除附件 ${file.name}`"
+                @click="removeMemoAttachment(file)">移除</button>
+            </li>
+            <li v-for="(file, index) in pendingAttachments" :key="`pending-${index}`">
+              <span>{{ file.name }}</span>
+              <button type="button" class="mini-button" :disabled="busy" :aria-label="`移除附件 ${file.name}`"
+                @click="pendingAttachments.splice(index, 1); attachmentError = ''">移除</button>
+            </li>
+          </ul>
+        </fieldset>
       </template>
       <template v-else>
         <div v-if="versions.length" class="release-choice-actions">
@@ -662,8 +742,8 @@ async function saveForm() {
       <p v-if="error" class="review-error" role="alert">{{ error }}</p>
       <div class="top-actions">
         <button v-if="mode === 'plan'" type="button" class="secondary-button" :disabled="busy || !projectId" @click="fetchCommitMessages">获取提交记录</button>
-        <button type="button" class="secondary-button" @click="editor?.close()">关闭</button>
-        <button class="primary-button" :disabled="busy || !projectId">保存</button>
+        <button type="button" class="secondary-button" :disabled="busy" @click="editor?.close()">关闭</button>
+        <button class="primary-button" :disabled="busy || !projectId || (mode === 'memo' && memoNotesTooLong)">保存</button>
       </div>
     </form>
   </dialog>
@@ -788,6 +868,13 @@ async function saveForm() {
 .release-memo-actions { display: flex; gap: .5rem; }
 .release-memo p, .release-memo h3 { margin-block: .2rem; }
 .release-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.release-dropzone { display: grid; gap: .5rem; border: 1px dashed var(--line, #cbd5e1); border-radius: .4rem; padding: .75rem; }
+.release-dropzone p { margin: 0; }
+.release-dropzone input { max-width: 100%; }
+.release-dropzone-active { outline: 2px solid currentColor; outline-offset: -2px; }
+.release-attachments { display: grid; gap: .35rem; list-style: none; padding: 0; margin: .5rem 0; }
+.release-attachments li { display: flex; align-items: center; gap: .5rem; overflow-wrap: anywhere; }
+.release-attachments button { flex-shrink: 0; }
 .release-targets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .5rem; margin-block: .5rem; }
 .release-targets label { display: flex; align-items: center; gap: .35rem; }
 .release-targets label { flex-wrap: wrap; }

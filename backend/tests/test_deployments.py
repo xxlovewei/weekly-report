@@ -1,4 +1,5 @@
 import json
+from base64 import b64encode
 from datetime import datetime, time, timedelta
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -21,6 +22,48 @@ def project_for(operator, level="regional"):
     })
     assert response.status_code == 201, response.text
     return response.json()["id"]
+
+
+def test_memo_attachments_and_notes_limit(monkeypatch):
+    admin = client("admin")
+    author = client("alice")
+    other = client("bob")
+    root = f"{ROOT}/memos"
+    payload = {"project_id": project_for(admin), "sites": ["beijing"], "title": "上线备忘", "notes": "🚀" * 5000}
+    artifact = b"\x00\xffrelease"
+    attachment = {"name": "上线说明.bin", "content": b64encode(artifact).decode()}
+    over_limit = {**payload, "notes": payload["notes"] + " "}
+    response = author.post(root, json={**over_limit, "attachments": [attachment]})
+    assert response.status_code == 422
+    assert "5000" in response.json()["detail"]
+    assert author.get(root).json() == []
+
+    created = author.post(root, json={**payload, "attachments": [attachment]})
+    assert created.status_code == 201, created.text
+    memo = created.json()
+    assert memo["notes"] == payload["notes"]
+    file, = memo["attachments"]
+    assert file == {"id": file["id"], "name": "上线说明.bin", "size": len(artifact)}
+    path = f"{root}/{memo['id']}"
+    download = f"{path}/attachments/{file['id']}"
+    response = author.get(download)
+    assert response.content == artifact
+    assert response.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
+    assert admin.get(download).content == artifact
+    assert other.get(download).status_code == 404
+
+    assert author.put(path, json={**over_limit, "remove_attachment_ids": [file["id"]]}).status_code == 422
+    assert author.put(path, json=payload).json()["attachments"] == [file]
+    monkeypatch.setattr(deployments, "MEMO_ATTACHMENT_BYTES", len(artifact))
+    assert author.put(path, json={**payload, "attachments": [attachment]}).status_code == 422
+    assert author.get(root).json()[0]["attachments"] == [file]
+
+    updated = author.put(path, json={**payload, "remove_attachment_ids": [file["id"]], "attachments": [attachment]})
+    assert updated.status_code == 200, updated.text
+    new_file, = updated.json()["attachments"]
+    assert new_file["id"] != file["id"]
+    assert author.get(download).status_code == 404
+    assert author.get(f"{path}/attachments/{new_file['id']}").content == artifact
 
 
 def version_for(operator, project, number):
