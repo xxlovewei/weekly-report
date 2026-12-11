@@ -31,3 +31,15 @@ export interface ScheduleSettings {
   enabled: boolean
   interval_minutes: number
 }
+export interface DeploymentCheckItem {
+  id: number
+  title: string
+  notes: string
+  author: string
+  source_version: string | null
+  removed: boolean
+  done: boolean
+  dispatched: boolean
+  can_complete: boolean
+  attachments: { id: number; name: string; size: number }[]
+}

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
-import { api, base64 } from './api'
+import { api } from './api'
 import { deploymentLocation, type DeploymentSection } from './deploymentRoutes'
+import DeploymentCheckContent from './DeploymentCheckContent.vue'
 import GitLabRefPicker from './GitLabRefPicker.vue'
-import { deploymentMemoNotes } from './deploymentMemoNotes'
+import type { DeploymentCheckItem as Item } from './types'
 
 const props = defineProps<{ admin: boolean; section: DeploymentSection; memberId?: number | null; readOnlyMemos?: boolean }>()
 
@@ -15,7 +16,6 @@ interface Version {
 interface GitLabRef { name: string; sha: string }
 type CommitMessages = { requires_recent_confirmation: true } | { messages: string[] }
 interface Project { id: number; name: string; level: string | null; network: string | null; sites: string[] }
-interface Item { id: number; title: string; notes: string; author: string; source_version: string | null; removed: boolean; done: boolean; dispatched: boolean; can_complete: boolean }
 interface Plan {
   id: number; project_id: number; project_name: string; site: string; network: string
   version: Version; from_version: Version | null; status: 'baseline' | 'draft' | 'ready' | 'succeeded' | 'failed' | 'cancelled'
@@ -70,14 +70,11 @@ const memoStatus = ref('pending')
 const editor = ref<HTMLDialogElement | null>(null), planDialog = ref<HTMLDialogElement | null>(null)
 const operationDialog = ref<HTMLDialogElement | null>(null), itemDialog = ref<HTMLDialogElement | null>(null)
 const activeItem = ref<Item | null>(null)
-const activeItemNotes = computed(() => deploymentMemoNotes(activeItem.value?.notes ?? ''))
-const memoCode = shallowRef<typeof import('./ReviewCode.vue')['default'] | null>(null)
 const mode = ref<FormMode>('memo'), editingMemo = ref<number | null>(null)
 const projectId = ref<number | null>(null), versionId = ref<number | null>(null), sites = ref<string[]>([])
 const title = ref(''), notes = ref(''), timestamp = ref(''), upgradeContent = ref('')
 const memoNotesLimit = 5000
-const attachmentLimit = 5
-const attachmentBytesLimit = 10 * 1024 * 1024
+const attachmentBytesLimit = 100 * 1024 * 1024
 const memoNotesLength = computed(() => Array.from(notes.value).length)
 const memoNotesTooLong = computed(() => memoNotesLength.value > memoNotesLimit)
 const keptAttachments = ref<MemoAttachment[]>([]), removedAttachmentIds = ref<number[]>([])
@@ -278,9 +275,6 @@ async function showItemInfo(item: Item, event: MouseEvent) {
   const card = event.currentTarget as HTMLElement
   card.querySelector('button')?.focus({ preventScroll: true })
   activeItem.value = item
-  if (!memoCode.value && activeItemNotes.value.some(block => block.language)) {
-    memoCode.value = await import('./ReviewCode.vue').then(module => module.default).catch(() => null)
-  }
   await nextTick()
   const dialog = itemDialog.value
   if (!dialog || dialog.open || !planDialog.value?.open || activeItem.value !== item || !card.isConnected) return
@@ -427,12 +421,8 @@ function memoAttachmentUrl(memoId: number, attachmentId: number) {
 function addMemoFiles(files: FileList | null) {
   if (busy.value || !files?.length) return
   const nextFiles = [...pendingAttachments.value, ...Array.from(files)]
-  if (keptAttachments.value.length + nextFiles.length > attachmentLimit) {
-    attachmentError.value = `每条备忘最多可保存 ${attachmentLimit} 个附件，本次选择未添加。`
-    return
-  }
   if ([...keptAttachments.value, ...nextFiles].reduce((total, file) => total + file.size, 0) > attachmentBytesLimit) {
-    attachmentError.value = '附件总大小不能超过 10 MB，本次选择未添加。'
+    attachmentError.value = '附件总大小不能超过 100 MB，本次选择未添加。'
     return
   }
   pendingAttachments.value = nextFiles
@@ -451,6 +441,18 @@ function removeMemoAttachment(file: MemoAttachment) {
   keptAttachments.value = keptAttachments.value.filter(item => item.id !== file.id)
   removedAttachmentIds.value.push(file.id)
   attachmentError.value = ''
+}
+function encodeMemoFile(file: File) {
+  return new Promise<{ name: string; content: string }>((resolve, reject) => {
+    // 由浏览器编码文件，避免在主线程逐字节拼接大文件。
+    const reader = new FileReader()
+    reader.onload = () => {
+      const dataUrl = String(reader.result)
+      resolve({ name: file.name, content: dataUrl.slice(dataUrl.indexOf(',') + 1) })
+    }
+    reader.onerror = () => reject(new Error(`读取附件「${file.name}」失败，请重新选择。`))
+    reader.readAsDataURL(file)
+  })
 }
 function newVersionPayload() {
   if (branchPicker.value?.hasUnselectedText()) throw new Error('请从 GitLab 查询结果中选择分支，或清空分支')
@@ -481,9 +483,8 @@ async function saveForm() {
     const payload = { project_id: projectId.value, sites: targetSites }
     if (mode.value === 'memo') {
       const root = '/deployments/memos'
-      const attachments = await Promise.all(pendingAttachments.value.map(async file => ({
-        name: file.name, content: base64(new Uint8Array(await file.arrayBuffer())),
-      })))
+      const attachments = []
+      for (const file of pendingAttachments.value) attachments.push(await encodeMemoFile(file))
       await api(editingMemo.value ? `${root}/${editingMemo.value}` : root, editingMemo.value ? 'PUT' : 'POST',
         { ...payload, title: title.value, notes: notes.value, attachments, remove_attachment_ids: removedAttachmentIds.value })
       await showSection('memos')
@@ -632,7 +633,7 @@ async function saveForm() {
           <h3>{{ memo.title }}</h3>
           <p class="release-muted">{{ projectName(memo.project_id) }} · {{ networkName(memo.network) }} · {{ memo.done ? '已完成' : '未完成' }}<span v-if="memo.version"> · 已归档至 {{ memo.version.number }}</span></p>
           <p v-if="memo.notes" class="release-notes">{{ memo.notes }}</p>
-          <ul v-if="memo.attachments.length" class="release-attachments" aria-label="备忘附件">
+          <ul v-if="memo.attachments?.length" class="release-attachments" aria-label="备忘附件">
             <li v-for="file in memo.attachments" :key="file.id"><a :href="memoAttachmentUrl(memo.id, file.id)">{{ file.name }}</a></li>
           </ul>
         </div>
@@ -702,7 +703,7 @@ async function saveForm() {
           <div class="release-dropzone" :class="{ 'release-dropzone-active': draggingFiles }"
             @dragover.prevent="draggingFiles = !busy && ($event.dataTransfer?.types.includes('Files') ?? false)"
             @dragleave="draggingFiles = false" @drop.prevent="dropMemoFiles">
-            <p id="release-memo-file-help">点击选择或拖拽文件到此处。最多 {{ attachmentLimit }} 个文件，总大小不超过 10 MB。</p>
+            <p id="release-memo-file-help">点击选择或拖拽文件到此处。文件总大小不超过 100 MB。</p>
             <input type="file" multiple aria-label="选择备忘附件" aria-describedby="release-memo-file-help"
               :disabled="busy" @change="selectMemoFiles" />
           </div>
@@ -781,23 +782,12 @@ async function saveForm() {
     </section>
     <dialog ref="itemDialog" class="review-dialog release-dialog release-item-dialog" aria-labelledby="release-item-title"
       @click.self="itemDialog?.close()">
-      <section v-if="activeItem" class="release-item-content">
+      <section v-if="activeItem && detail" class="release-item-content">
         <header class="release-dialog-header">
           <h2 id="release-item-title">{{ activeItem.title }}</h2>
           <button type="button" class="mini-button release-dialog-close" aria-label="关闭备忘任务详情" @click="itemDialog?.close()">×</button>
         </header>
-        <div class="release-item-meta">
-          <small class="release-item-author" :title="activeItem.author">创建人 {{ activeItem.author }}</small>
-          <small>{{ itemStates[itemState(activeItem)] }}</small>
-          <small>{{ activeItem.dispatched ? '已派发' : '未派发' }}</small>
-        </div>
-        <small v-if="activeItem.source_version">来源版本 {{ activeItem.source_version }}</small>
-        <div class="release-item-notes">
-          <template v-for="(block, index) in activeItemNotes" :key="index">
-            <component :is="memoCode" v-if="block.language && memoCode" :source="block.source" :language="block.language" />
-            <p v-else class="release-notes">{{ block.source }}</p>
-          </template>
-        </div>
+        <DeploymentCheckContent :item="activeItem" :plan-id="detail.id" :removed="itemState(activeItem) === 'removed'" />
       </section>
     </dialog>
   </dialog>
@@ -939,12 +929,6 @@ async function saveForm() {
 .release-item-dialog::backdrop { background: rgb(14 28 43 / 35%); }
 .release-item-content { padding: 1.25rem; }
 .release-item-content h2 { min-width: 0; white-space: pre-wrap; }
-.release-item-content small { display: block; margin-top: .25rem; }
-.release-item-meta { display: flex; gap: .75rem; align-items: baseline; white-space: nowrap; }
-.release-item-author { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.release-item-notes { display: grid; gap: .75rem; margin-top: .75rem; }
-.release-item-notes p { margin: 0; }
-.release-item-notes :deep(pre) { white-space: pre; overflow-wrap: normal; }
 .release-outcomes { display: flex; gap: .9rem; flex-wrap: wrap; }
 .release-outcomes label { display: flex; align-items: center; gap: .35rem; }
 @media (max-width: 660px) { .release-check-grid { grid-template-columns: minmax(0, 1fr); } }

@@ -5,8 +5,8 @@ import { api, ApiError, newIdempotencyKey } from './api'
 import stopwatch from './assets/task-stopwatch.png'
 import { addDays } from './dates'
 import ReviewIssueDialog from './ReviewIssueDialog.vue'
+import DeploymentCheckDialog from './DeploymentCheckDialog.vue'
 import DeploymentTaskIcon from './DeploymentTaskIcon.vue'
-import { deploymentLocation } from './deploymentRoutes'
 import { taskStatuses } from './taskStatuses'
 import { sharedTaskTypes } from './taskTypes'
 import type { Category, MeetingPerson, TaskPriority, WeekData } from './types'
@@ -45,6 +45,7 @@ const planMode = computed(() => props.plannedIds !== undefined)
 const router = useRouter()
 
 const cards = ref<Card[]>([])
+const openedCheck = ref<{ planId: number; cardId: number } | null>(null)
 let mounted = true
 const categories = ref<Category[]>([])
 const weekStart = ref('')
@@ -586,8 +587,9 @@ function drop(event: DragEvent, state: State) {
                     title="点击可查看审查记录的内容" aria-label="点击可查看审查记录的内容" @click="openedIssue = card.review_issue_id">
                     <span aria-hidden="true">i</span>
                   </button>
-                  <RouterLink v-if="card.deployment_plan_id" class="task-transfer-mark task-meeting-link" :draggable="false"
-                    :to="deploymentLocation('plans', { plan: card.deployment_plan_id })" title="查看机房发版计划" aria-label="查看机房发版计划"><DeploymentTaskIcon /></RouterLink>
+                  <button v-if="card.deployment_plan_id" class="task-transfer-mark task-meeting-link board-check-button" type="button"
+                    aria-haspopup="dialog" title="查看备忘检查详情" aria-label="查看备忘检查详情"
+                    @click.stop="openedCheck = { planId: card.deployment_plan_id, cardId: card.id }"><DeploymentTaskIcon /></button>
                   <span v-if="card.estimated_days" class="board-card-estimate" role="img"
                     :aria-label="`预估 ${card.estimated_days} 人天`" :style="{ '--estimate-length': card.estimated_days.length }">
                     <img :src="stopwatch" alt="" draggable="false" />
@@ -655,6 +657,7 @@ function drop(event: DragEvent, state: State) {
     </div>
   </Teleport>
   <ReviewIssueDialog v-if="openedIssue !== null" :issue-id="openedIssue" @close="openedIssue = null" />
+  <DeploymentCheckDialog v-if="openedCheck" v-bind="openedCheck" @close="openedCheck = null" />
 
   <!-- 原生弹窗统一处理 Esc，保存过程中保留弹窗以便显示请求结果。 -->
   <dialog ref="dialog" class="modal board-dialog" aria-labelledby="board-dialog-title" @close="action = null"
@@ -855,6 +858,7 @@ function drop(event: DragEvent, state: State) {
 }
 .board-charge-handle:focus-visible { outline: 2px solid #123f50; outline-offset: -2px; }
 .board-card-charging :is(.board-card-actions, .task-meeting-link, .task-review-info) { position: relative; z-index: 2; }
+.board-check-button { border: 0; padding: 0; background: transparent; }
 @keyframes board-charge-handle-in { from { inset-inline-start: 0; } }
 .board-charge-fill.board-charge-adjusting::before, .board-charge-handle.board-charge-adjusting { transition: none; }
 /* 百分比和填充层共用卡片背景，卡片高度由任务内容决定。 */

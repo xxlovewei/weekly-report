@@ -65,7 +65,7 @@ class Week(Base):
 class TaskFields:
     position: Mapped[int] = mapped_column(Integer)
     category_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    task_group: Mapped[str] = mapped_column(String(200), default="")
+    task_group: Mapped[str] = mapped_column(String(450), default="")
     description: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     priority: Mapped[str | None] = mapped_column(String(4), nullable=True)
@@ -100,7 +100,7 @@ class BoardTask(Base):
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    name: Mapped[str] = mapped_column(String(200))
+    name: Mapped[str] = mapped_column(String(450))
     notes: Mapped[str] = mapped_column(Text, default="", server_default="")
     category_name: Mapped[str] = mapped_column(String(100))
     priority: Mapped[str] = mapped_column(String(4))

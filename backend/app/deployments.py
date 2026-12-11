@@ -33,8 +33,7 @@ OPEN_STATES = ("draft", "ready")
 DEPLOYED_STATES = ("baseline", "succeeded")
 HISTORY_STATES = (*DEPLOYED_STATES, "failed")
 MEMO_NOTES_LIMIT = 5000
-MEMO_ATTACHMENT_COUNT = 5
-MEMO_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MEMO_ATTACHMENT_BYTES = 100 * 1024 * 1024
 VersionNumber = Annotated[str, Field(max_length=40, pattern=r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")]
 
 
@@ -96,8 +95,8 @@ class MemoInput(Input):
     title: str = Field(min_length=1, max_length=180)
     notes: str = Field(default="", max_length=MEMO_NOTES_LIMIT)
     sites: list[str] | None = Field(default=None, min_length=1, max_length=18)
-    attachments: list[MemoAttachmentInput] = Field(default_factory=list, max_length=MEMO_ATTACHMENT_COUNT)
-    remove_attachment_ids: list[int] = Field(default_factory=list, max_length=MEMO_ATTACHMENT_COUNT)
+    attachments: list[MemoAttachmentInput] = Field(default_factory=list)
+    remove_attachment_ids: list[int] = Field(default_factory=list)
 
     @field_validator("notes", mode="before")
     @classmethod
@@ -250,7 +249,8 @@ def item_json(item, actor):
         source_version = item.memo.version.number if item.memo.version else None
     return {"id": item.id, "title": item.title, "notes": item.notes, "author": item.author_name,
             "source_version": source_version, "removed": item.removed, "done": item.done, "dispatched": item.card_id is not None,
-            "can_complete": allowed and item.plan.status == "ready" and not item.removed}
+            "can_complete": allowed and item.plan.status == "ready" and not item.removed,
+            "attachments": memo_attachment_list(item.memo)}
 
 
 @router.get("/overview")
@@ -518,6 +518,25 @@ def plan_details(plan_id: int, auth=Depends(active_session), db: Session = Depen
     return plan_json(get_plan(db, plan_id), details=True, actor=auth[0])
 
 
+@router.get("/plans/{plan_id}/checklist/cards/{card_id}")
+def checklist_card_details(plan_id: int, card_id: int, auth=Depends(active_session), db: Session = Depends(get_db)):
+    item = db.scalar(select(DeploymentItem).where(DeploymentItem.plan_id == plan_id, DeploymentItem.card_id == card_id))
+    if item is None:
+        raise HTTPException(404, "备忘检查项不存在")
+    return {**item_json(item, auth[0]), "project_name": item.plan.project_name,
+            "site_name": SITES[item.plan.site], "version_number": item.plan.version.number}
+
+
+@router.get("/plans/{plan_id}/checklist/{item_id}/attachments/{attachment_id}")
+def download_checklist_attachment(plan_id: int, item_id: int, attachment_id: int, _=Depends(active_session),
+                                  db: Session = Depends(get_db)):
+    # 附件只能通过实际关联的计划检查项访问，个人备忘的下载权限沿用原规则。
+    item = db.get(DeploymentItem, item_id)
+    if item is None or item.plan_id != plan_id:
+        raise HTTPException(404, "备忘检查项不存在")
+    return memo_attachment_response(db, item.memo_id, attachment_id)
+
+
 def history_plan(db, plan_id):
     plan = get_plan(db, plan_id)
     if plan.status not in HISTORY_STATES:
@@ -713,7 +732,7 @@ def confirm_checklist(plan_id: int, data: ChecklistInput, actor=Depends(admin), 
             item.card = add_inbox_card(db, item.memo.author_id, name=card_name(plan, item.title),
                                        category_name="发版检查", priority="高", top=True)
             db.add(Notification(user_id=item.memo.author_id, kind="发版检查", board_task_id=item.card.id,
-                                title=f"{plan.project_name} {plan.version.number} · {card_name(plan, item.title)}"))
+                                title=f"{plan.version.number} · {item.card.name}"))
             if item.done:
                 item.done = False
                 restored.append(item)
@@ -727,7 +746,8 @@ def confirm_checklist(plan_id: int, data: ChecklistInput, actor=Depends(admin), 
 
 
 def card_name(plan, title):
-    return f"【{SITES[plan.site]}】{title}"
+    side = "国铁侧" if plan.site == "national" else "路局侧"
+    return f"【{side}-{plan.project_name}】{title}"
 
 
 def apply_item_completion(db, item, done):
@@ -827,8 +847,6 @@ def update_memo_attachments(memo, data):
     if removed_ids - {attachment.id for attachment in memo.attachments}:
         raise HTTPException(422, "要移除的附件不属于此备忘，请刷新后重试")
     kept = [attachment for attachment in memo.attachments if attachment.id not in removed_ids]
-    if len(kept) + len(data.attachments) > MEMO_ATTACHMENT_COUNT:
-        raise HTTPException(422, f"每条备忘最多可保存 {MEMO_ATTACHMENT_COUNT} 个附件")
     remaining = MEMO_ATTACHMENT_BYTES - sum(attachment.size for attachment in kept)
     added = []
     for upload in data.attachments:
@@ -837,16 +855,20 @@ def update_memo_attachments(memo, data):
             raise HTTPException(422, "附件文件名无效或超过 255 个字符")
         # 先限制编码长度，再校验解码后的实际字节数。
         if len(upload.content) > ((remaining + 2) // 3) * 4:
-            raise HTTPException(422, "附件总大小不能超过 10 MB")
+            raise HTTPException(422, "附件总大小不能超过 100 MB")
         try:
             content = b64decode(upload.content, validate=True)
         except (Base64Error, ValueError) as exc:
             raise HTTPException(422, "附件内容无效") from exc
         if len(content) > remaining:
-            raise HTTPException(422, "附件总大小不能超过 10 MB")
+            raise HTTPException(422, "附件总大小不能超过 100 MB")
         remaining -= len(content)
         added.append(DeploymentMemoAttachment(name=name, size=len(content), content=content))
     memo.attachments[:] = [*kept, *added]
+
+
+def memo_attachment_list(memo):
+    return [{"id": file.id, "name": file.name, "size": file.size} for file in memo.attachments]
 
 
 def memo_json(db, memo):
@@ -875,7 +897,7 @@ def memo_json(db, memo):
     return {"id": memo.id, "project_id": memo.project_id, "title": memo.title, "notes": memo.notes, "network": memo.network,
             "version": version_json(memo.version), "done": all(target["done"] for target in targets),
             "created_at": memo.created_at, "targets": targets,
-            "attachments": [{"id": file.id, "name": file.name, "size": file.size} for file in memo.attachments]}
+            "attachments": memo_attachment_list(memo)}
 
 
 @router.get("/memos")
@@ -903,8 +925,12 @@ def download_memo_attachment(memo_id: int, attachment_id: int, auth=Depends(acti
     memo = db.get(DeploymentMemo, memo_id)
     if memo is None or memo.deleted_at is not None or (memo.author_id != actor.id and not actor.has_role("admin")):
         raise HTTPException(404, "备忘附件不存在")
+    return memo_attachment_response(db, memo.id, attachment_id)
+
+
+def memo_attachment_response(db, memo_id, attachment_id):
     attachment = db.get(DeploymentMemoAttachment, attachment_id)
-    if attachment is None or attachment.memo_id != memo.id:
+    if attachment is None or attachment.memo_id != memo_id:
         raise HTTPException(404, "备忘附件不存在")
     return Response(attachment.content, media_type="application/octet-stream", headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(attachment.name, safe='')}",

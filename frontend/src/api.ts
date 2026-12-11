@@ -29,12 +29,9 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, key?:
   return data as T
 }
 
-export function base64(bytes: Uint8Array): string {
+function base64(bytes: Uint8Array): string {
   let binary = ''
-  // 分段转换，避免上传大文件时超过函数的参数数量限制。
-  for (let start = 0; start < bytes.length; start += 32768) {
-    binary += String.fromCharCode(...bytes.subarray(start, start + 32768))
-  }
+  for (const byte of bytes) binary += String.fromCharCode(byte)
   return btoa(binary)
 }
 

@@ -36,7 +36,12 @@ test('发版备忘可拖入和选择附件，备注超限时阻止保存', async
     return transfer
   })
   await dialog.locator('.release-dropzone').dispatchEvent('drop', { dataTransfer: fileDrop })
-  await dialog.getByLabel('选择备忘附件').setInputFiles({ name: '选择.txt', mimeType: 'text/plain', buffer: Buffer.from('pick') })
+  const extraFiles = Array.from({ length: 4 }, (_, index) => ({
+    name: `补充-${index}.txt`, mimeType: 'text/plain', buffer: Buffer.from('pick'),
+  }))
+  await dialog.getByLabel('选择备忘附件').setInputFiles([
+    { name: '选择.txt', mimeType: 'text/plain', buffer: Buffer.from('pick') }, ...extraFiles,
+  ])
   await expect(dialog.getByText('拖入.txt')).toBeVisible()
   await expect(dialog.getByText('选择.txt')).toBeVisible()
   const notes = dialog.getByLabel('备注')
@@ -51,5 +56,6 @@ test('发版备忘可拖入和选择附件，备注超限时阻止保存', async
   expect(saved).toMatchObject({ attachments: [
     { name: '拖入.txt', content: 'ZHJvcA==' },
     { name: '选择.txt', content: 'cGljaw==' },
+    ...extraFiles.map(file => ({ name: file.name, content: 'cGljaw==' })),
   ] })
 })

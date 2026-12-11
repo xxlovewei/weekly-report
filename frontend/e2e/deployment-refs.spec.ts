@@ -201,7 +201,7 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
     rolled_back_at: '', upgrade_content: '原上线说明', revision: 0, can_confirm: false,
   }
   const item = { id: 1, title: '核对运行配置', notes: longNote, author: '小王', source_version: null,
-    removed: false, done: false, dispatched: true, can_complete: true }
+    removed: false, done: false, dispatched: true, can_complete: true, attachments: [{ id: 3, name: '配置.txt', size: 4 }] }
   let refreshes = 0
   await page.route('**/api/**', route => {
     const request = route.request(), url = new URL(request.url()), pathname = url.pathname
@@ -222,6 +222,10 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
     }
     if (pathname.endsWith('/branches')) return route.fulfill({ json: { items: [{ name: 'main', sha: 'a'.repeat(40) }], has_more: false } })
     if (pathname.endsWith('/plans/5/items/1')) plan.can_confirm = item.done = request.postDataJSON().done
+    if (pathname.endsWith('/plans/5/checklist/1/attachments/3')) return route.fulfill({
+      headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="config.txt"' },
+      body: 'test',
+    })
     if (pathname.endsWith('/plans/5/checklist/refresh')) refreshes++
     if (pathname.endsWith('/plans/5/result')) {
       expect(request.postDataJSON()).toEqual({ revision: 0, result: 'failed', actual_at: null })
@@ -265,6 +269,9 @@ test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果',
   await card.getByText('核对运行配置').click()
   const memoDetails = checklist.getByRole('dialog', { name: '核对运行配置' })
   await expect(memoDetails).toContainText(longNote.trim())
+  const download = page.waitForEvent('download')
+  await memoDetails.getByRole('link', { name: '配置.txt' }).click()
+  expect((await download).suggestedFilename()).toBe('config.txt')
   await memoDetails.getByRole('button', { name: '关闭备忘任务详情' }).click()
   await card.getByRole('button', { name: '标记已完成' }).click()
   await expect(card.getByRole('img', { name: '已完成', exact: true })).toBeVisible()
@@ -359,7 +366,7 @@ test('部署总览按项目列展示，零检查项直接确认，未派发计�
   await expect(page.getByRole('cell', { name: '1.1.0', exact: true })).toBeVisible()
 })
 
-test('任务看板和任务列表的发版检查直达命名子路由', async ({ page }) => {
+test('看板发版检查图标打开对应详情，任务列表保留计划入口', async ({ page }) => {
   const week = mondayOf(todayShanghai())
   const task = { id: 8, task_group: '核对配置', deployment_plan_id: 7, category_name: '发版检查',
     description: '', work_days: [], notes: '', status: '未开始', position: 0, priority: '高' }
@@ -377,19 +384,30 @@ test('任务看板和任务列表的发版检查直达命名子路由', async ({
       projects: [], history_projects: [], sites: { beijing: '北京局' }, networks: {}, targets: [],
     } })
     if (pathname.endsWith('/deployments/plans')) return route.fulfill({ json: planPage() })
+    if (pathname.endsWith('/deployments/plans/7/checklist/cards/8')) return route.fulfill({ json: {
+      id: 2, title: task.task_group, notes: '只显示此卡片的备忘', author: '测试成员', dispatched: true,
+      project_name: '计划项目', site_name: '北京局', version_number: '1.0.0',
+      attachments: [{ id: 3, name: '配置.txt', size: 4 }],
+    } })
     if (pathname.endsWith('/deployments/plans/7')) return route.fulfill({ json: {
       id: 7, project_name: '计划项目', site: 'beijing', version: { number: '1.0.0' }, status: 'ready', items: [],
     } })
     return route.fulfill({ json: [] })
   })
-  for (const source of ['/task-board', '/work']) {
-    await page.goto(source)
-    const link = page.getByRole('link', { name: '查看机房发版计划' })
-    await expect(link).toHaveAttribute('href', '/deployments/plans?plan=7')
-    await link.click()
-    await expect(page).toHaveURL(/\/deployments\/plans\?plan=7$/)
-    await expect(page.getByRole('dialog', { name: '备忘检查清单' })).toContainText('计划项目')
-  }
+  await page.goto('/task-board')
+  await page.getByRole('button', { name: '查看备忘检查详情' }).click()
+  const detail = page.getByRole('dialog', { name: '备忘检查详情' })
+  await expect(detail).toContainText('只显示此卡片的备忘')
+  await expect(detail.getByRole('link', { name: '配置.txt' })).toHaveAttribute('href', '/api/deployments/plans/7/checklist/2/attachments/3')
+  await expect(page).toHaveURL(/\/task-board$/)
+  await detail.getByRole('button', { name: '关闭' }).click()
+  await expect(detail).toBeHidden()
+  await page.goto('/work')
+  const link = page.getByRole('link', { name: '查看机房发版计划' })
+  await expect(link).toHaveAttribute('href', '/deployments/plans?plan=7')
+  await link.click()
+  await expect(page).toHaveURL(/\/deployments\/plans\?plan=7$/)
+  await expect(page.getByRole('dialog', { name: '备忘检查清单' })).toContainText('计划项目')
 })
 
 test('发版计划共用筛选条件，混合范围支持分页', async ({ page }) => {

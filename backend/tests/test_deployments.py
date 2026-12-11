@@ -15,9 +15,9 @@ from app.models import ReviewProject
 ROOT = "/api/deployments"
 
 
-def project_for(operator, level="regional"):
+def project_for(operator, level="regional", name="业务系统"):
     response = operator.post("/api/reviews/projects", json={
-        "name": "业务系统", "url": "https://gitlab.example.com/team/app",
+        "name": name, "url": "https://gitlab.example.com/team/app",
         "deployment_level": level, "deployment_network": "internal",
     })
     assert response.status_code == 201, response.text
@@ -412,7 +412,8 @@ def test_multi_site_release_updates_board_memos_and_history(gitlab_main):
     response = operator.post(f"{ROOT}/baselines", json={"project_id": project, "version_id": v2, "sites": ["guangzhou"]})
     assert response.status_code == 201, response.text
     body = {"project_id": project, "title": "执行 SQL", "notes": "脚本说明", "sites": ["beijing", "shanghai", "wuhan", "guangzhou"]}
-    memo = alice.post(f"{ROOT}/memos", json=body)
+    files = [{"name": f"script-{index}.sql", "content": "U0VMRUNUIDE7"} for index in range(6)]
+    memo = alice.post(f"{ROOT}/memos", json={**body, "attachments": files})
     assert memo.status_code == 201, memo.text
     memo_id = memo.json()["id"]
     other = alice.post(f"{ROOT}/memos", json={**body, "title": "仅上海配置", "sites": ["shanghai"]})
@@ -422,6 +423,13 @@ def test_multi_site_release_updates_board_memos_and_history(gitlab_main):
     beijing, shanghai = create_plan(operator, project, v2, "beijing", "shanghai")
     beijing, shanghai = details(operator, beijing), details(operator, shanghai)
     assert [item["title"] for item in beijing["items"]] == ["执行 SQL"]
+    memo_item = beijing["items"][0]
+    assert [file["name"] for file in memo_item["attachments"]] == [file["name"] for file in files]
+    attachment_id = memo_item["attachments"][0]["id"]
+    checklist_path = f"{ROOT}/plans/{beijing['id']}/checklist/{memo_item['id']}/attachments/{attachment_id}"
+    assert bob.get(checklist_path).content == b"SELECT 1;"
+    assert bob.get(f"{ROOT}/memos/{memo_id}/attachments/{attachment_id}").status_code == 404
+    assert alice.get(checklist_path.replace(f"/plans/{beijing['id']}/", f"/plans/{shanghai['id']}/")).status_code == 404
     assert len(shanghai["items"]) == 2
     assert bob.put(f"{ROOT}/plans/{beijing['id']}/checklist", json={"revision": 0, "removed_ids": []}).status_code == 403
     original = beijing
@@ -429,12 +437,17 @@ def test_multi_site_release_updates_board_memos_and_history(gitlab_main):
     dispatch(operator, original)
     shanghai = dispatch(operator, shanghai, [shanghai["items"][0]["id"]])
     board = alice.get("/api/board-tasks").json()
-    assert sorted(card["name"] for card in board["tasks"]) == ["【上海局】仅上海配置", "【北京局】执行 SQL"]
+    assert sorted(card["name"] for card in board["tasks"]) == ["【路局侧-业务系统】仅上海配置", "【路局侧-业务系统】执行 SQL"]
     assert all(card["notes"] == "" for card in board["tasks"])
     assert beijing["items"][0]["notes"] == "脚本说明"
     assert success(operator, beijing).status_code == 409
 
     card = next(row for row in board["tasks"] if row["deployment_plan_id"] == beijing["id"])
+    card_details = f"{ROOT}/plans/{beijing['id']}/checklist/cards/{card['id']}"
+    assert alice.get(card_details).json() == {
+        **beijing["items"][0], "project_name": "业务系统", "site_name": "北京局", "version_number": "1.10.0",
+    }
+    assert alice.get(card_details.replace(f"/plans/{beijing['id']}/", f"/plans/{shanghai['id']}/")).status_code == 404
     card_path = f"/api/board-tasks/{card['id']}"
     response = alice.patch(f"{card_path}?revision={card['revision']}&week_start={board['current_week']}", json={"notes": "覆盖"})
     assert response.status_code == 409
@@ -504,16 +517,19 @@ def test_multi_site_release_updates_board_memos_and_history(gitlab_main):
 
 def test_checklist_refresh_then_withdraw(gitlab_main):
     operator, member = client("admin"), client("alice")
-    project = project_for(operator, "national")
+    project_name = "国铁应用" * 60
+    title = "修改配置" * 45
+    project = project_for(operator, "national", project_name)
     version = version_for(operator, project, "1.0.0")
     plan, = create_plan(operator, project, version, "national")
-    memo = member.post(f"{ROOT}/memos", json={"project_id": project, "title": "修改配置"})
+    memo = member.post(f"{ROOT}/memos", json={"project_id": project, "title": title})
     assert memo.status_code == 201, memo.text
     assert operator.put(f"{ROOT}/plans/{plan['id']}/checklist", json={"revision": 0, "removed_ids": []}).status_code == 409
     refresh = operator.post(f"{ROOT}/plans/{plan['id']}/checklist/refresh", json={"revision": 0})
     assert refresh.status_code == 200, refresh.text
     plan = dispatch(operator, refresh.json())
-    assert len(member.get("/api/board-tasks").json()["tasks"]) == 1
+    card, = member.get("/api/board-tasks").json()["tasks"]
+    assert card["name"] == f"【国铁侧-{project_name}】{title}"
     plan = dispatch(operator, plan, [plan["items"][0]["id"]])
     assert member.get("/api/board-tasks").json()["tasks"] == []
     assert success(operator, plan).status_code == 200
