@@ -50,7 +50,7 @@ const memoRows = ref<HTMLElement | null>(null)
 const memoDialog = ref<HTMLDialogElement | null>(null)
 const selectedMemo = ref<Memo | null>(null)
 // 附件可从列表直接打开，沿用备注详情的下载地址和访问权限。
-const memoTitles = { notes: '备忘备注', progress: '发版进度', attachments: '下载附件' }
+const memoTitles = { notes: '备忘备注', progress: '发版进度' }
 const memoView = ref<keyof typeof memoTitles>('notes')
 const memoTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', timeStyle: 'medium' })
 function locationText(memo: Memo) { return memo.targets.map(t => siteName(t.site)).join('、') }
@@ -699,10 +699,10 @@ async function saveForm() {
         <table>
           <colgroup>
             <col /><col style="width: 16rem" /><col style="width: 10rem" /><col style="width: 9rem" />
-            <col span="2" style="width: 6.5rem" /><col style="width: 6rem" /><col span="2" style="width: 7rem" /><col span="2" style="width: 4.5rem" />
+            <col span="2" style="width: 6.5rem" /><col style="width: 6rem" /><col style="width: 7rem" /><col style="width: 9rem" />
           </colgroup>
           <thead><tr>
-            <th v-for="label in ['任务名称', '备注', '部署位置+网络类型', '所属项目', '新增时间', '修改时间', '归档版本', '发版进度(n/m)', '下载附件', '编辑', '删除']" :key="label" scope="col">{{ label }}</th>
+            <th v-for="label in ['任务名称', '备注', '部署位置+网络类型', '所属项目', '新增时间', '修改时间', '归档版本', '发版进度', '操作']" :key="label" scope="col">{{ label }}</th>
           </tr></thead>
           <tbody>
             <tr v-for="memo in memoList.items" :key="memo.id">
@@ -721,11 +721,11 @@ async function saveForm() {
               <td><span class="memo-cut" :title="memo.version?.number">{{ memo.version?.number || '—' }}</span></td>
               <td><button type="button" class="mini-button" aria-haspopup="dialog" :aria-label="`发版进度 ${memo.title}`"
                 @click="showMemo(memo, 'progress')">{{ doneCount(memo) }}/{{ memo.targets.length }}</button></td>
-              <td><button type="button" class="mini-button" aria-haspopup="dialog" :disabled="!memo.attachments.length"
-                :title="memo.attachments.length ? `共 ${memo.attachments.length} 个附件` : '暂无附件'"
-                @click="showMemo(memo, 'attachments')">下载附件</button></td>
-              <td><button type="button" class="mini-button" :disabled="readOnlyMemos || busy || !configured.some(p => p.id === memo.project_id && p.network === memo.network)" @click="openForm('memo', memo)">编辑</button></td>
-              <td><button type="button" class="mini-button danger" :disabled="readOnlyMemos || busy" @click="deleteMemo(memo)">删除</button></td>
+              <!-- 备忘附件仍可通过备注详情下载 -->
+              <td>
+                <button type="button" class="mini-button" :disabled="readOnlyMemos || busy || !configured.some(p => p.id === memo.project_id && p.network === memo.network)" @click="openForm('memo', memo)">编辑</button>
+                <button type="button" class="mini-button danger" :disabled="readOnlyMemos || busy" @click="deleteMemo(memo)">删除</button>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -746,9 +746,8 @@ async function saveForm() {
     </header>
     <template v-if="selectedMemo">
       <h3>{{ selectedMemo.title }}</h3>
-      <div v-if="memoView !== 'progress'" :key="memoView" class="memo-scroll" tabindex="0">
-        <p v-if="memoView === 'notes'" class="release-notes">{{ selectedMemo.notes || '暂无备注' }}</p>
-        <p v-else>共 {{ selectedMemo.attachments.length }} 个附件，点击文件名下载。</p>
+      <div v-if="memoView === 'notes'" :key="memoView" class="memo-scroll" tabindex="0">
+        <p class="release-notes">{{ selectedMemo.notes || '暂无备注' }}</p>
         <ul v-if="selectedMemo.attachments.length" class="release-attachments" aria-label="备忘附件">
           <li v-for="file in selectedMemo.attachments" :key="file.id"><a :href="memoAttachmentUrl(selectedMemo.id, file.id)" :download="file.name">{{ file.name }}</a></li>
         </ul>
@@ -986,7 +985,7 @@ async function saveForm() {
 .release-upcoming { display: block; margin-top: .5rem; padding: .25rem .4rem; text-align: left; border: 1px solid var(--line, #cbd5e1); border-radius: .35rem; cursor: pointer; }
 .release-unconfigured { margin-top: 1rem; }
 /* 行高固定，长文本和机房列表不改变各行占用空间。 */
-.memo-rows table { table-layout: fixed; min-width: 87rem; font-size: 14px; }
+.memo-rows table { table-layout: fixed; min-width: 80rem; font-size: 14px; }
 .memo-rows :is(th, td) { padding: .5rem; vertical-align: middle; white-space: nowrap; }
 .memo-rows th { position: sticky; top: 0; z-index: 1; background: var(--panel, Canvas); }
 .memo-rows td { height: 4rem; line-height: 1.4; }
