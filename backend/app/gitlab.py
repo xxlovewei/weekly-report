@@ -248,3 +248,20 @@ def merge_remote_branches(project, source, sha, target):
         except HTTPException:
             raise HTTPException(error.status_code, f"{error.detail}。请在 GitLab 核对并关闭合并请求 !{iid}") from error
         raise HTTPException(error.status_code, f"{error.detail}，本次合并请求已关闭") from error
+
+
+def release_tag(project, name):
+    # 仅精确查询返回 404 时创建，已有标签保持原提交。
+    try:
+        return gitlab_refs(project, "tags", name=name)
+    except HTTPException as error:
+        if getattr(error.__cause__, "code", None) != 404:
+            raise
+    branch = project.release_branch
+    if not branch:
+        root, token = writable_project(project)
+        branch = gitlab_request(root, token).get("default_branch")
+        if not branch:
+            raise HTTPException(422, "请先配置发版分支")
+    head = gitlab_refs(project, "branches", name=branch)
+    return create_remote_tag(project, branch, head["sha"], name)

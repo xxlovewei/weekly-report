@@ -196,3 +196,17 @@ def test_write_relay_is_opt_in_and_preserves_request_method(repository, monkeypa
         (relay + resource, "POST", "gitlab.example.com", {"tag_name": "v1"}),
         ("https://other.example.com" + resource, "POST", None, {"tag_name": "v1"}),
     ]
+
+
+def test_release_tag_reuses_existing_without_write(repository):
+    calls = repository([ref("v1.2.3", TARGET_SHA)])
+    assert gitlab.release_tag(PROJECT, "v1.2.3")["sha"] == TARGET_SHA
+    assert len(calls) == 1 and calls[0][1] == "GET"
+
+
+def test_release_tag_uses_release_head(repository):
+    project = SimpleNamespace(**vars(PROJECT), release_branch="stable")
+    head = ref("stable", TARGET_SHA)
+    calls = repository([404, head, head, ref("v1.2.3", TARGET_SHA)])
+    assert gitlab.release_tag(project, "v1.2.3")["sha"] == TARGET_SHA
+    assert calls[-1][3] == {"tag_name": "v1.2.3", "ref": TARGET_SHA}

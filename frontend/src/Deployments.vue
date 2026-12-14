@@ -109,7 +109,9 @@ const versions = ref<Version[]>([])
 const newVersion = ref(false), number = ref('')
 const branch = ref<GitLabRef | null>(null), tag = ref<GitLabRef | null>(null)
 const mergeSource = ref<GitLabRef | null>(null), mergeTarget = ref<GitLabRef | null>(null)
-const tagBranch = ref<GitLabRef | null>(null), tagName = ref('')
+const configDialog = ref<HTMLDialogElement>(), branchDialog = ref<HTMLDialogElement>()
+const baseBranch = ref<GitLabRef | null>(null)
+const pendingBranch = ref(''), creatingSource = ref(false)
 const repositoryKey = ref(0), repositoryFeedback = ref('')
 const branchPicker = ref<InstanceType<typeof GitLabRefPicker> | null>(null), tagPicker = ref<InstanceType<typeof GitLabRefPicker> | null>(null)
 const busy = ref(false), error = ref(''), feedback = ref('')
@@ -392,9 +394,46 @@ function deleteMemo(memo: Memo) {
 function resetVersion() {
   branch.value = null; tag.value = null; number.value = ''
 }
-function resetRepositoryActions() {
-  mergeSource.value = null; mergeTarget.value = null; tagBranch.value = null
-  tagName.value = ''; repositoryFeedback.value = ''; repositoryKey.value++
+function openConfig() {
+  projectId.value = configured.value[0]?.id ?? null
+  configDialog.value?.showModal()
+  loadConfig()
+}
+function loadConfig() {
+  mergeSource.value = mergeTarget.value = null
+  repositoryFeedback.value = ''
+  repositoryKey.value++
+  return run(async () => {
+    const data = await api<{ source: GitLabRef | null; target: GitLabRef | null }>(`/deployments/projects/${projectId.value}/release-config`)
+    mergeSource.value = data.source
+    mergeTarget.value = data.target
+  })
+}
+function saveConfig() {
+  return run(async () => {
+    await api(`/deployments/projects/${projectId.value}/release-config`, 'PUT', {
+      source: mergeSource.value?.name, target: mergeTarget.value?.name,
+    })
+    configDialog.value?.close()
+    feedback.value = '发版配置已保存'
+  })
+}
+function startBranch(name: string, source: boolean) {
+  pendingBranch.value = name
+  creatingSource.value = source
+  baseBranch.value = null
+  error.value = ''
+  branchDialog.value?.showModal()
+}
+function createBranch() {
+  return run(async () => {
+    const result = await api<GitLabRef>(`/deployments/projects/${projectId.value}/branches`, 'POST', {
+      name: pendingBranch.value, branch: baseBranch.value?.name, sha: baseBranch.value?.sha,
+    })
+    if (creatingSource.value) mergeSource.value = result
+    else mergeTarget.value = result
+    branchDialog.value?.close()
+  })
 }
 async function mergeBranches() {
   const source = mergeSource.value, target = mergeTarget.value
@@ -405,25 +444,12 @@ async function mergeBranches() {
     const result = await api<{ iid: number }>(`/deployments/projects/${projectId.value}/merge`, 'POST', {
       source: source.name, source_sha: source.sha, target: target.name,
     })
-    // 目标提交可能已变化，清除旧选择以便重新从 GitLab 查询。
-    if (branch.value?.name === target.name) branch.value = null
-    if (tagBranch.value?.name === target.name) tagBranch.value = null
-    mergeTarget.value = null
     repositoryFeedback.value = `已合并 ${source.name} → ${target.name}（GitLab !${result.iid}）`
   })
 }
-async function createTag() {
-  const source = tagBranch.value, name = tagName.value
-  if (!projectId.value || !source || !name || busy.value) return
-  if (!window.confirm(`将在 GitLab 创建标签 ${name}，指向 ${source.name} 的提交 ${source.sha.slice(0, 8)}。继续吗？`)) return
-  repositoryFeedback.value = ''
-  await run(async () => {
-    const result = await api<GitLabRef>(`/deployments/projects/${projectId.value}/tags`, 'POST', {
-      branch: source.name, sha: source.sha, name,
-    })
-    if (newVersion.value) tag.value = result
-    repositoryFeedback.value = `GitLab 标签 ${result.name} 已就绪（${result.sha.slice(0, 8)}）`
-    tagName.value = ''
+function createTag(name: string) {
+  return run(async () => {
+    tag.value = await api<GitLabRef>(`/deployments/projects/${projectId.value}/release-tag`, 'POST', { name })
   })
 }
 async function loadVersions(selectId?: number) {
@@ -442,12 +468,10 @@ async function loadVersions(selectId?: number) {
   newVersion.value = !versions.value.length
 }
 function changeProject() {
-  resetRepositoryActions()
   sites.value = (mode.value === 'memo' || project.value?.sites.length === 1) ? [...(project.value?.sites || [])] : []
   void run(() => loadVersions())
 }
 function openForm(next: FormMode, memo?: Memo) {
-  resetRepositoryActions()
   mode.value = next; editingMemo.value = memo?.id ?? null
   archived.value = memo?.version ?? null
   projectId.value = memo?.project_id ?? configured.value[0]?.id ?? null
@@ -559,7 +583,7 @@ async function saveForm() {
       if (!versionId.value) throw new Error('请选择版本')
       const rows = await api<Plan[]>(`/deployments/${baseline ? 'baselines' : 'plans'}`, 'POST', {
         ...payload, version_id: versionId.value, ...(baseline ? { deployed_at: datePayload(timestamp.value) }
-          : { scheduled_at: datePayload(timestamp.value), upgrade_content: upgradeContent.value }),
+          : { ensure_tag: true, scheduled_at: datePayload(timestamp.value), upgrade_content: upgradeContent.value }),
       })
       await showSection('plans', baseline ? { history: 'true', project_id: projectId.value } : undefined)
       feedback.value = baseline ? `已补录 ${rows.length} 个机房的基线` : `已生成 ${rows.length} 条发版计划`
@@ -576,6 +600,7 @@ async function saveForm() {
     </template>
     <template v-else-if="admin">
       <button type="button" class="primary-button" :disabled="busy || !configured.length" @click="openForm('plan')">新增发版计划</button>
+      <button v-if="tab === 'plans'" type="button" class="secondary-button" :disabled="busy || !configured.length" @click="openConfig">发版配置</button>
       <button type="button" class="secondary-button" :disabled="busy || !configured.length" @click="openForm('baseline')">补录部署基线</button>
     </template>
   </Teleport>
@@ -776,6 +801,33 @@ async function saveForm() {
     </template>
   </dialog>
 
+  <dialog ref="configDialog" class="review-dialog summary-dialog release-dialog" aria-label="发版配置" @cancel="busy && $event.preventDefault()">
+    <form class="stack-form" @submit.prevent="saveConfig">
+      <h2>发版配置</h2>
+      <label>项目<select v-model="projectId" :disabled="busy" @change="loadConfig">
+        <option v-for="item in configured" :key="item.id" :value="item.id">{{ item.name }}</option>
+      </select></label>
+      <div v-if="projectId" :key="repositoryKey" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:12px;align-items:end">
+        <GitLabRefPicker v-model="mergeSource" :project-id="projectId" kind="branches" label="开发分支" :disabled="busy" creatable @create="startBranch($event, true)" />
+        <GitLabRefPicker v-model="mergeTarget" :project-id="projectId" kind="branches" label="发版分支" :disabled="busy" creatable @create="startBranch($event, false)" />
+        <span title="代码合并方向是从“开发分支”合并到“发版分支”。"><button type="button" class="secondary-button" :disabled="busy || !mergeSource || !mergeTarget || mergeSource.name === mergeTarget.name" @click="mergeBranches">合并</button></span>
+      </div>
+      <p v-if="repositoryFeedback" role="status">{{ repositoryFeedback }}</p>
+      <p v-if="error" role="alert" class="review-error">{{ error }}</p>
+      <footer><button type="button" class="secondary-button" :disabled="busy" @click="configDialog?.close()">取消</button>
+        <button class="primary-button" :disabled="busy || !mergeSource || !mergeTarget">保存</button></footer>
+    </form>
+    <dialog ref="branchDialog" aria-label="创建分支" class="review-dialog release-dialog" @cancel="busy && $event.preventDefault()" @close="pendingBranch = ''; error = ''">
+      <form class="stack-form" @submit.prevent="createBranch">
+        <h2>创建分支 · {{ pendingBranch }}</h2>
+        <GitLabRefPicker v-if="projectId && pendingBranch" v-model="baseBranch" :project-id="projectId" kind="branches" label="基于分支" :disabled="busy" />
+        <p v-if="error" role="alert" class="review-error">{{ error }}</p>
+        <footer><button type="button" class="secondary-button" :disabled="busy" @click="branchDialog?.close()">取消</button>
+          <button class="primary-button" :disabled="busy || !baseBranch">确定</button></footer>
+      </form>
+    </dialog>
+  </dialog>
+
   <dialog ref="editor" class="review-dialog summary-dialog release-dialog" aria-labelledby="release-editor-title" @cancel="busy && $event.preventDefault()">
     <form class="stack-form" @submit.prevent="saveForm">
       <h2 id="release-editor-title">{{ formTitle }}</h2>
@@ -783,21 +835,7 @@ async function saveForm() {
         <option :value="null" disabled>请选择项目</option><option v-for="item in configured" :key="item.id" :value="item.id">{{ item.name }}</option>
       </select></label>
       <p v-if="project">{{ project.level === 'national' ? '国铁级' : '路局级' }} · {{ networkName(project.network) }}</p>
-      <details v-if="mode === 'plan' && projectId" :key="repositoryKey" class="release-fieldset">
-        <summary>GitLab 分支合并与打标签</summary>
-        <p>操作会立即写入 GitLab，可以随后保存发版计划。</p>
-        <div class="release-form-row">
-          <GitLabRefPicker v-model="mergeSource" :project-id="projectId" kind="branches" label="源分支" :disabled="busy" />
-          <GitLabRefPicker v-model="mergeTarget" :project-id="projectId" kind="branches" label="目标分支" :disabled="busy" />
-        </div>
-        <button type="button" class="secondary-button" :disabled="busy || !mergeSource || !mergeTarget || mergeSource.name === mergeTarget.name" @click="mergeBranches">合并分支</button>
-        <div class="release-form-row">
-          <GitLabRefPicker v-model="tagBranch" :project-id="projectId" kind="branches" label="标签来源分支" :disabled="busy" />
-          <label>新标签名称<input v-model.trim="tagName" type="text" maxlength="255" :disabled="busy" @keydown.enter.prevent="createTag" /></label>
-        </div>
-        <button type="button" class="secondary-button" :disabled="busy || !tagBranch || !tagName" @click="createTag">打标签</button>
-      </details>
-      <p v-if="repositoryFeedback" role="status">{{ repositoryFeedback }}</p>
+
       <fieldset v-if="!archived && project && project.level !== 'national'" class="release-fieldset">
         <legend>部署机房</legend>
         <div v-if="project.sites.length > 1" class="release-choice-actions">
@@ -865,8 +903,8 @@ async function saveForm() {
           </label>
         </div>
         <div v-if="newVersion && projectId" class="release-form-row">
-            <GitLabRefPicker :key="`branch-${projectId}`" ref="branchPicker" v-model="branch" :project-id="projectId" kind="branches" :disabled="busy" />
-            <GitLabRefPicker :key="`tag-${projectId}`" ref="tagPicker" v-model="tag" :project-id="projectId" kind="tags" :disabled="busy" />
+            <GitLabRefPicker v-if="mode === 'baseline'" :key="`branch-${projectId}`" ref="branchPicker" v-model="branch" :project-id="projectId" kind="branches" :disabled="busy" />
+            <GitLabRefPicker :key="`tag-${projectId}`" ref="tagPicker" :creatable="mode === 'plan'" :placeholder="mode === 'plan' ? 'v' + (number || '{x.x.x}') : undefined" @create="createTag" v-model="tag" :project-id="projectId" kind="tags" :disabled="busy" />
         </div>
         <label v-if="mode === 'plan'">升级内容<textarea v-model="upgradeContent" rows="4" wrap="soft" /></label>
       </template>

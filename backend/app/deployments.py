@@ -73,6 +73,7 @@ class TargetsInput(Input):
 
 
 class PlansInput(TargetsInput):
+    ensure_tag: bool = False
     scheduled_at: AwareDatetime
     upgrade_content: str = ""
 
@@ -321,6 +322,62 @@ def resolve_version_refs(project, data, current=None):
     return values
 
 
+class ReleaseBranches(Input):
+    source: str = Field(min_length=1, max_length=1000)
+    target: str = Field(min_length=1, max_length=1000)
+
+
+class ReleaseTag(Input):
+    name: str = Field(min_length=1, max_length=255)
+
+
+@router.get("/projects/{project_id}/release-config")
+def release_config(project_id: int, _=Depends(admin), db: Session = Depends(get_db)):
+    project = get_active_project(db, project_id)
+    checked_sites(project, None)
+    def current(name):
+        if not name:
+            return None
+        try:
+            return gitlab_refs(project, "branches", name=name)
+        except HTTPException as error:
+            if error.status_code != 422:
+                raise
+            return None
+
+    return {"source": current(project.development_branch), "target": current(project.release_branch)}
+
+
+@router.put("/projects/{project_id}/release-config")
+def save_release_config(project_id: int, data: ReleaseBranches, _=Depends(admin), db: Session = Depends(get_db)):
+    project = get_active_project(db, project_id)
+    checked_sites(project, None)
+    for name in {data.source, data.target}:
+        gitlab_refs(project, "branches", name=name)
+    project.development_branch, project.release_branch = data.source, data.target
+    db.commit()
+    return data
+
+
+@router.post("/projects/{project_id}/branches", status_code=201)
+def create_branch(project_id: int, data: CreateTagInput, _=Depends(admin), db: Session = Depends(get_db)):
+    project = get_active_project(db, project_id)
+    checked_sites(project, None)
+    root, token = gitlab.writable_project(project)
+    gitlab.checked_branch(project, data.branch, data.sha)
+    result = gitlab.gitlab_request(f"{root}/repository/branches", token, "POST", branch=data.name, ref=data.sha)
+    if result.get("name") != data.name or result.get("commit", {}).get("id") != data.sha:
+        raise HTTPException(502, "GitLab 返回的分支与请求不符")
+    return gitlab.ref_json(project, "branches", result)
+
+
+@router.post("/projects/{project_id}/release-tag")
+def ensure_release_tag(project_id: int, data: ReleaseTag, _=Depends(admin), db: Session = Depends(get_db)):
+    project = get_active_project(db, project_id)
+    checked_sites(project, None)
+    return gitlab.release_tag(project, data.name)
+
+
 @router.post("/projects/{project_id}/merge", status_code=201)
 def merge_branches(project_id: int, data: MergeBranchesInput, _=Depends(admin), db: Session = Depends(get_db)):
     project = get_active_project(db, project_id)
@@ -472,6 +529,10 @@ def create_plans(data: PlansInput, _=Depends(admin), db: Session = Depends(get_d
                        scheduled_at=data.scheduled_at, upgrade_content=data.upgrade_content, status="draft")
         append_candidates(row, memo_candidates(db, row), set())
         rows.append(row)
+    # 所有机房校验通过后再写入仓库。
+    if data.ensure_tag and not version.tag:
+        tag = gitlab.release_tag(project, f"v{version.number}")
+        version.tag, version.tag_sha, version.tag_url = tag["name"], tag["sha"], tag["url"]
     db.add_all(rows)
     db.commit()
     return [plan_json(row) for row in rows]

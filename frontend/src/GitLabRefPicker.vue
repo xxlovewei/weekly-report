@@ -5,7 +5,12 @@ import { api } from './api'
 type GitLabRef = { name: string; sha: string }
 type RefPage = { items: GitLabRef[]; has_more: boolean }
 type ReviewRepository = { url: string; gitlab_url: string | null; gitlab_id: number | null }
-const props = defineProps<{ projectId?: number; historyPlanId?: number; kind: 'branches' | 'tags'; disabled?: boolean; reviewProject?: ReviewRepository; label?: string }>()
+const props = defineProps<{ projectId?: number; historyPlanId?: number; kind: 'branches' | 'tags'; disabled?: boolean; reviewProject?: ReviewRepository; label?: string; placeholder?: string; creatable?: boolean }>()
+const emit = defineEmits<{ create: [name: string] }>()
+function requestCreate() {
+  closeList()
+  emit('create', text.value.trim())
+}
 const selected = defineModel<GitLabRef | null>({ default: null })
 const branches = defineModel<string[]>('branches', { default: () => [] })
 const label = computed(() => props.label ?? (props.reviewProject ? '审查的分支名' : props.kind === 'branches' ? 'GitLab 分支' : 'GitLab 标签'))
@@ -188,7 +193,7 @@ onBeforeUnmount(() => {
         role="combobox" type="text" maxlength="1000" autocomplete="off" :aria-expanded="open" aria-autocomplete="list"
         :aria-controls="listId" :aria-activedescendant="open && active >= 0 ? `${listId}-${active}` : undefined"
         :aria-describedby="reviewProject ? `${inputId}-hint` : undefined"
-        :placeholder="reviewProject ? '选择或搜索分支（可多选）' : `选择或搜索${label}`"
+        :placeholder="placeholder ?? (reviewProject ? '选择或搜索分支（可多选）' : `选择或搜索${label}`)"
         @focus="openList" @click="openList" @input="onInput" @keydown="onKeydown" />
       <button v-if="text" type="button" class="gitlab-ref-clear" :disabled="disabled"
         :aria-label="reviewProject ? '清空分支搜索' : `清空${label}`" @pointerdown.prevent @click="clear">×</button>
@@ -213,6 +218,8 @@ onBeforeUnmount(() => {
       <p v-if="error" class="review-error" role="alert">{{ error }}</p>
       <p v-else-if="loading" role="status">正在查询…</p>
       <p v-else-if="!options.length" role="status">没有匹配的{{ kind === 'branches' ? '分支' : '标签' }}</p>
+      <button v-if="creatable && text.trim() && !error && !loading && !options.length" type="button"
+        class="gitlab-ref-more" @pointerdown.prevent @click="requestCreate">创建{{ kind === 'branches' ? '分支' : '标签' }}</button>
       <button v-if="error || hasMore" type="button" :disabled="loading" class="gitlab-ref-more"
         @pointerdown.prevent @click="fetchOptions(currentPage + 1)">{{ error ? '重试' : '加载更多' }}</button>
     </div>
