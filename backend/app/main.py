@@ -721,7 +721,8 @@ def duplicate_task(week_start: str, task_id: int, revision: int, idempotency_key
     return finish(db, auth[0].id, idempotency_key, operation, work_week_json(db, row))
 
 @app.post("/api/weeks/{week_start}/add-in-progress")
-def add_in_progress(week_start: str, revision: int, idempotency_key: str | None = Header(default=None),
+def add_in_progress(week_start: str, revision: int, card_id: int | None = None,
+                    idempotency_key: str | None = Header(default=None),
                     auth=Depends(self_work_write), db: Session = Depends(get_db)):
     lock_task_changes(db)
     start = monday(week_start)
@@ -730,11 +731,16 @@ def add_in_progress(week_start: str, revision: int, idempotency_key: str | None 
     owner = auth[0].id
     apply_due_plans(db, owner, start)
     operation = f"board:import:{week_start}"
+    if card_id is not None:
+        operation += f":{card_id}"
     old = idempotent(db, owner, idempotency_key, operation)
     if old is not None:
         return old
     week = week_row(db, owner, start)
     cards = cards_missing_from_week(db, owner, week)
+    # 单卡添加沿用批量操作的归属、状态和本周去重条件。
+    if card_id is not None:
+        cards = [card for card in cards if card.id == card_id]
     if not cards:
         payload = {**work_week_json(db, week), "no_source": True}
         db.commit()

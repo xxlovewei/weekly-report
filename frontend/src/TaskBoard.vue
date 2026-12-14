@@ -343,13 +343,16 @@ async function perform(job: () => Promise<void>, inDialog = false) {
     else error.value = message(cause)
   } finally { busy.value = false }
 }
-function continueThisWeek() {
+function continueThisWeek(cardId?: number) {
   void perform(async () => {
     const weekPath = `/weeks/${weekStart.value}`
     const week = await api<WeekData>(weekPath)
-    // 与本周工作共用批量续做接口，由服务端按卡片与周明细的关联去重。
-    const result = await api<WeekData>(`${weekPath}/add-in-progress?revision=${week.revision}`, 'POST', undefined, newIdempotencyKey())
-    notice.value = result.no_source ? '进行中的任务均已加入本周工作。' : '已将进行中的任务加入本周工作。'
+    // 仅栏头按钮省略卡片编号，保留批量添加。
+    const filter = cardId === undefined ? '' : `&card_id=${cardId}`
+    const result = await api<WeekData>(`${weekPath}/add-in-progress?revision=${week.revision}${filter}`, 'POST', undefined, newIdempotencyKey())
+    notice.value = cardId !== undefined
+      ? (result.no_source ? '该任务已加入本周工作或已不在进行中。' : '已将该任务加入本周工作。')
+      : (result.no_source ? '进行中的任务均已加入本周工作。' : '已将进行中的任务加入本周工作。')
     await refreshBoard()
   })
 }
@@ -553,7 +556,7 @@ function drop(event: DragEvent, state: State) {
         <button v-else-if="column.state === 'inbox' && !readOnly" type="button" class="primary-button"
           :disabled="busy" @click="open({ kind: 'edit' })">＋ 添加任务</button>
         <button v-else-if="!planMode && !readOnly && column.state === 'in_progress'" type="button" class="secondary-button"
-          :disabled="busy || !canContinue" @click="continueThisWeek">添加到本周工作</button>
+          :disabled="busy || !canContinue" @click="continueThisWeek()">添加到本周工作</button>
       </header>
       <div class="board-card-list">
         <template v-for="group in column.state === 'done' ? completedGroups : [{ label: '', cards: column.cards }]" :key="group.label">
@@ -603,8 +606,11 @@ function drop(event: DragEvent, state: State) {
                   :aria-label="`${plannedIds?.has(card.id) ? '已加入计划' : '加入计划'}：${card.name || '未命名任务'}`"
                   @click="canDrag(card) && emit('add-plan', card.id)">{{ plannedIds?.has(card.id) ? '已加入' : '加入计划' }}</button>
               </div>
-              <div v-else-if="!readOnly && card.state !== 'done' && !card.deployment_plan_id" class="board-card-actions">
-                <button type="button" class="icon-btn" aria-label="转交任务" aria-haspopup="dialog"
+              <div v-else-if="!readOnly && (card.state === 'in_progress' || (card.state === 'inbox' && !card.deployment_plan_id))" class="board-card-actions">
+                <button v-if="card.state === 'in_progress'" type="button" class="mini-button"
+                  :disabled="busy || card.has_current_detail" :title="card.has_current_detail ? '已加入本周工作' : '添加到本周工作'"
+                  @click.stop="continueThisWeek(card.id)" @dblclick.stop>{{ card.has_current_detail ? '已加入' : '加入本周' }}</button>
+                <button v-if="!card.deployment_plan_id" type="button" class="icon-btn" aria-label="转交任务" aria-haspopup="dialog"
                   :disabled="busy || card.has_other_details" :title="card.has_other_details ? '已有历史周明细，无法转交' : '转交任务'"
                   @click="open({ kind: 'transfer', card })">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 15-3-7-8-3zM11 13l10-8" stroke-linecap="round" stroke-linejoin="round"/></svg>
