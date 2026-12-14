@@ -7,7 +7,9 @@ from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import AwareDatetime, Field, field_validator
-from sqlalchemy import case, func, select
+from sqlalchemy import Numeric, case, func, select
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import aliased
 from sqlalchemy.orm import Session, selectinload
 
 from .db import get_db
@@ -90,7 +92,12 @@ class MemoAttachmentInput(Input):
     content: str
 
 
+class MemoArchive(Input):
+    version_id: int | None
+
+
 class MemoInput(Input):
+    version_id: int | None = None
     project_id: int
     title: str = Field(min_length=1, max_length=180)
     notes: str = Field(default="", max_length=MEMO_NOTES_LIMIT)
@@ -728,6 +735,9 @@ def confirm_checklist(plan_id: int, data: ChecklistInput, actor=Depends(admin), 
         if item.removed:
             withdraw_item(db, item, preserve_completion=item.memo_id in candidates)
         elif item.card is None:
+            # 首次派发即归档，多机房后续派发不覆盖已有版本。
+            if item.memo.version is None:
+                item.memo.version = plan.version
             # 备忘备注保留在检查清单中，推送时使用空的任务备注。
             item.card = add_inbox_card(db, item.memo.author_id, name=card_name(plan, item.title),
                                        category_name="发版检查", priority="高", top=True)
@@ -815,9 +825,7 @@ def record_result(db, plan_id, revision, result, actual_at, actor):
     for item in plan.items:
         memo = item.memo
         if result == "succeeded" and not item.removed:
-            if memo.version is None:
-                memo.version = plan.version
-            elif version_key(memo.version.number) > version_key(plan.version.number):
+            if memo.version and version_key(memo.version.number) > version_key(plan.version.number):
                 raise HTTPException(409, "有备忘已归入更高版本，请刷新清单后确认")
         item.source_version = memo.version.number if memo.version else None
     plan.status = result
@@ -873,7 +881,8 @@ def memo_attachment_list(memo):
 
 def memo_json(db, memo):
     relevant = db.execute(select(DeploymentItem, DeploymentPlan).join(DeploymentPlan)
-                          .where(DeploymentItem.memo_id == memo.id, DeploymentPlan.status.in_(("ready", "succeeded")))).all()
+                          .where(DeploymentItem.memo_id == memo.id, DeploymentPlan.status.in_(("ready", "succeeded")))
+                          .order_by(DeploymentPlan.id)).all()
     by_site = {plan.site: (item, plan) for item, plan in relevant if not item.removed}
     covered = set()
     if memo.version:
@@ -891,24 +900,92 @@ def memo_json(db, memo):
             continue
         item, plan = by_site.get(site, (None, None))
         targets.append({"site": site, "done": item.done if item else site in covered, "item_id": item.id if item else None,
+                        "version": plan.version.number if plan else None,
+                        "status": plan.status if plan else None,
+                        "scheduled_at": plan.scheduled_at if plan else None,
+                        "deployed_at": plan.deployed_at if plan else None,
                         "plan_id": plan.id if plan else None,
                         "baseline_covered": item is None and site in covered,
                         "can_complete": bool(plan and plan.status == "ready" and item.card_id)})
     return {"id": memo.id, "project_id": memo.project_id, "title": memo.title, "notes": memo.notes, "network": memo.network,
             "version": version_json(memo.version), "done": all(target["done"] for target in targets),
-            "created_at": memo.created_at, "targets": targets,
+            "created_at": memo.created_at, "updated_at": memo.updated_at, "targets": targets,
             "attachments": memo_attachment_list(memo)}
 
 
+def memo_completed():
+    # 按机房判断完成情况，先过滤再分页。显式移除的事项不能按基线覆盖。
+    target, item, plan = DeploymentMemoTarget, DeploymentItem, DeploymentPlan
+    baseline = aliased(DeploymentVersion)
+    checks = (select(item.id).join(plan).where(item.memo_id == target.memo_id, plan.site == target.site,
+              plan.status.in_(("ready", "succeeded"))).correlate(target))
+    actual = checks.where(~item.removed)
+    skipped = checks.where(item.removed, plan.status == "succeeded").exists()
+    def parts(number):
+        return func.string_to_array(number, ".").cast(ARRAY(Numeric))
+    covered = (select(plan.id).join(baseline, baseline.id == plan.version_id)
+               .where(plan.project_id == DeploymentMemo.project_id, plan.network == DeploymentMemo.network,
+                      plan.site == target.site, plan.status == "baseline",
+                      parts(baseline.number) >= parts(DeploymentVersion.number))
+               .correlate(target, DeploymentMemo, DeploymentVersion).exists())
+    done = actual.where(item.done).exists() | (~actual.exists() & ~skipped & covered)
+    return ~select(target.memo_id).where(target.memo_id == DeploymentMemo.id, ~done).correlate(
+        DeploymentMemo, DeploymentVersion).exists()
+
+
 @router.get("/memos")
-def list_memos(user_id: int | None = None, auth=Depends(active_session), db: Session = Depends(get_db)):
+def list_memos(user_id: int | None = None, project_id: int | None = None, version: str = "",
+               status: Literal["pending", "done", "all"] = "all", page: int | None = Query(None, ge=1),
+               page_size: int = Query(20, ge=1, le=100), auth=Depends(active_session), db: Session = Depends(get_db)):
     owner_id = user_id or auth[0].id
     if owner_id != auth[0].id and not auth[0].has_role("admin"):
         raise HTTPException(403, "仅管理员可查看其他人的备忘")
-    rows = db.scalars(select(DeploymentMemo).options(selectinload(DeploymentMemo.attachments))
-                      .where(DeploymentMemo.author_id == owner_id,
-                                                 DeploymentMemo.deleted_at.is_(None)).order_by(DeploymentMemo.id.desc()))
-    return [memo_json(db, memo) for memo in rows]
+    query = (select(DeploymentMemo).outerjoin(DeploymentMemo.version)
+             .where(DeploymentMemo.author_id == owner_id, DeploymentMemo.deleted_at.is_(None)))
+    if project_id is not None:
+        query = query.where(DeploymentMemo.project_id == project_id)
+    if version.strip():
+        query = query.where(DeploymentVersion.number.contains(version.strip(), autoescape=True))
+    if status != "all":
+        query = query.where(memo_completed() == (status == "done"))
+    if page is not None:
+        total = db.scalar(select(func.count()).select_from(query.with_only_columns(DeploymentMemo.id).subquery()))
+        page = min(page, max(1, (total + page_size - 1) // page_size))
+        query = query.offset((page - 1) * page_size).limit(page_size)
+    rows = db.scalars(query.options(selectinload(DeploymentMemo.attachments)).order_by(DeploymentMemo.id.desc()))
+    items = [memo_json(db, memo) for memo in rows]
+    return items if page is None else {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+def archive_versions(project_id, network):
+    return select(DeploymentVersion).where(DeploymentVersion.project_id == project_id, DeploymentVersion.id.in_(
+        select(DeploymentPlan.version_id).where(DeploymentPlan.project_id == project_id,
+            DeploymentPlan.network == network, DeploymentPlan.status.in_((*DEPLOYED_STATES, *OPEN_STATES)))))
+
+
+@router.get("/projects/{project_id}/archive-versions")
+def archive_options(project_id: int, _=Depends(active_session), db: Session = Depends(get_db)):
+    project = get_active_project(db, project_id)
+    rows = db.scalars(archive_versions(project.id, project.deployment_network))
+    return [{"id": row.id, "number": row.number} for row in sorted(rows, key=lambda v: version_key(v.number), reverse=True)]
+
+
+def set_archive(db, memo, version_id):
+    version = None
+    if version_id is not None:
+        version = db.scalar(archive_versions(memo.project_id, memo.network).where(DeploymentVersion.id == version_id))
+        if not version:
+            raise HTTPException(422, "请选择本项目已发布或待发布的版本号")
+    memo.version = version
+
+
+@router.patch("/memos/{memo_id}/archive")
+def change_archive(memo_id: int, data: MemoArchive, auth=Depends(active_session), db: Session = Depends(get_db)):
+    lock_task_changes(db)
+    memo = own_memo(db, memo_id, auth[0])
+    set_archive(db, memo, data.version_id)
+    db.commit()
+    return memo_json(db, memo)
 
 
 def own_memo(db, memo_id, actor):
@@ -946,6 +1023,7 @@ def create_memo(data: MemoInput, auth=Depends(active_session), db: Session = Dep
     memo = DeploymentMemo(project_id=project.id, author_id=auth[0].id, title=data.title,
                           notes=data.notes, network=project.deployment_network,
                           targets=[DeploymentMemoTarget(site=site) for site in sites])
+    set_archive(db, memo, data.version_id)
     update_memo_attachments(memo, data)
     db.add(memo)
     db.commit()
@@ -966,7 +1044,10 @@ def edit_memo(memo_id: int, data: MemoInput, auth=Depends(active_session), db: S
         raise HTTPException(409, "项目的部署网络已变化，请在当前网络下新增备忘")
     if data.attachments or data.remove_attachment_ids:
         update_memo_attachments(memo, data)
+    set_archive(db, memo, data.version_id)
     memo.title, memo.notes = data.title, data.notes
+    # 仅变更机房或附件时，关联表更新也应计入备忘修改时间。
+    memo.updated_at = datetime.now(timezone.utc)
     old_sites = {target.site for target in memo.targets}
     memo.targets[:] = [target for target in memo.targets if target.site in sites]
     memo.targets.extend(DeploymentMemoTarget(site=site) for site in sites - old_sites)

@@ -25,9 +25,9 @@ interface Plan {
 interface Detail extends Plan { items: Item[] }
 interface PlanPage { items: Plan[]; total: number; page: number; page_size: number }
 interface Target { project_id: number; site: string; current?: Plan; planned?: Plan }
-interface MemoTarget { site: string; done: boolean; item_id: number | null; plan_id: number | null; can_complete: boolean; baseline_covered: boolean }
+interface MemoTarget { site: string; version: string | null; status: string | null; scheduled_at: string | null; deployed_at: string | null; done: boolean; item_id: number | null; plan_id: number | null; can_complete: boolean; baseline_covered: boolean }
 interface MemoAttachment { id: number; name: string; size: number }
-interface Memo { id: number; project_id: number; title: string; notes: string; version: Version | null; network: string; done: boolean; targets: MemoTarget[]; attachments: MemoAttachment[] }
+interface Memo { id: number; created_at: string; updated_at: string | null; project_id: number; title: string; notes: string; version: Version | null; network: string; done: boolean; targets: MemoTarget[]; attachments: MemoAttachment[] }
 interface Overview { projects: Project[]; history_projects: { id: number; name: string }[]; sites: Record<string, string>; networks: Record<string, string>; targets: Target[] }
 type FormMode = 'plan' | 'baseline' | 'memo'
 type PlanScope = 'open' | 'history'
@@ -41,7 +41,31 @@ const routePlan = computed(() => {
   return route.name === 'deployments-plans' && Number.isSafeInteger(id) && id > 0 ? id : null
 })
 const overview = ref<Overview>({ projects: [], history_projects: [], sites: {}, networks: {}, targets: [] })
-const planList = ref<PlanPage>({ items: [], total: 0, page: 1, page_size: 20 }), memos = ref<Memo[]>([])
+const planList = ref<PlanPage>({ items: [], total: 0, page: 1, page_size: 20 })
+interface MemoPage { items: Memo[]; total: number; page: number; page_size: number }
+const memoList = ref<MemoPage>({ items: [], total: 0, page: 1, page_size: 20 })
+const memoPages = computed(() => Math.max(1, Math.ceil(memoList.value.total / memoList.value.page_size)))
+const memoProject = ref(''), memoVersion = ref(''), memoSearch = ref('')
+const memoRows = ref<HTMLElement | null>(null)
+const memoDialog = ref<HTMLDialogElement | null>(null)
+const selectedMemo = ref<Memo | null>(null)
+// 附件可从列表直接打开，沿用备注详情的下载地址和访问权限。
+const memoTitles = { notes: '备忘备注', progress: '发版进度', attachments: '下载附件' }
+const memoView = ref<keyof typeof memoTitles>('notes')
+const memoTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', timeStyle: 'medium' })
+function locationText(memo: Memo) { return memo.targets.map(t => siteName(t.site)).join('、') }
+function doneCount(memo: Memo) { return memo.targets.filter(target => target.done).length }
+function shortNotes(notes: string) {
+  const chars = Array.from(notes)
+  return chars.length > 14 ? chars.slice(0, 14).join('') + '…' : notes
+}
+function showMemo(memo: Memo, view: keyof typeof memoTitles) {
+  selectedMemo.value = memo
+  memoView.value = view
+  memoDialog.value?.showModal()
+}
+const archived = ref<Version | null>(null)
+const archiveOptions = ref<Pick<Version, 'id' | 'number'>[]>([])
 const pageCount = computed(() => Math.max(1, Math.ceil(planList.value.total / planList.value.page_size)))
 const detail = ref<Detail | null>(null), removedIds = ref<number[]>([])
 type PlanOperation = 'edit' | 'history-refs' | 'result'
@@ -106,7 +130,6 @@ const planProjects = computed(() => [...new Map([
   ...overview.value.history_projects.map(row => [row.id, row.name] as const),
   ...projects.value.map(row => [row.id, row.name] as const),
 ]).entries()])
-const visibleMemos = computed(() => memos.value.filter(item => memoStatus.value === 'all' || item.done === (memoStatus.value === 'done')))
 function isEditable(plan: Plan) { return plan.status === 'draft' || plan.status === 'ready' }
 const planStatuses = ['draft', 'ready', 'baseline', 'succeeded', 'failed'] as const
 const editable = computed(() => !!detail.value && isEditable(detail.value))
@@ -144,10 +167,32 @@ async function loadPlans() {
     loadedList = listKey.value
   }
 }
+async function loadMemos(page = memoList.value.page) {
+  const params = new URLSearchParams(memoSearch.value)
+  params.set('page', String(page))
+  params.set('status', memoStatus.value)
+  if (props.memberId) params.set('user_id', String(props.memberId))
+  memoList.value = await api<MemoPage>(`/deployments/memos?${params}`)
+  // 进度弹窗勾选后同步最新数据，完成后若已移出筛选结果则关闭。
+  if (selectedMemo.value) {
+    const current = memoList.value.items.find(memo => memo.id === selectedMemo.value?.id)
+    if (current) selectedMemo.value = current
+    else memoDialog.value?.close()
+  } else if (memoRows.value) memoRows.value.scrollTop = 0
+}
+function searchMemos(reset = false) {
+  if (reset) { memoProject.value = ''; memoVersion.value = ''; memoStatus.value = 'pending' }
+  // 翻页沿用已提交的条件，不带入尚未查询的输入。
+  const params = new URLSearchParams()
+  if (memoProject.value) params.set('project_id', memoProject.value)
+  if (memoVersion.value) params.set('version', memoVersion.value)
+  memoSearch.value = params.toString()
+  void run(() => loadMemos(1))
+}
 async function loadTab() {
   if (tab.value === 'overview') await loadOverview()
   if (tab.value === 'plans') await loadPlans()
-  if (tab.value === 'memos') memos.value = await api<Memo[]>(`/deployments/memos${props.memberId ? `?user_id=${props.memberId}` : ''}`)
+  if (tab.value === 'memos') await loadMemos()
 }
 async function showSection(next: DeploymentSection, query?: LocationQueryRaw) {
   await router.push(deploymentLocation(next, query))
@@ -385,7 +430,13 @@ async function loadVersions(selectId?: number) {
   versions.value = []
   versionId.value = null
   resetVersion()
-  if (mode.value === 'memo' || !projectId.value) return
+  if (!projectId.value) return
+  if (mode.value === 'memo') {
+    archiveOptions.value = []
+    versionId.value = archived.value?.id ?? null
+    archiveOptions.value = await api<typeof archiveOptions.value>(`/deployments/projects/${projectId.value}/archive-versions`)
+    return
+  }
   versions.value = await api<Version[]>(`/deployments/projects/${projectId.value}/versions`)
   versionId.value = selectId ?? versions.value[0]?.id ?? null
   newVersion.value = !versions.value.length
@@ -398,6 +449,7 @@ function changeProject() {
 function openForm(next: FormMode, memo?: Memo) {
   resetRepositoryActions()
   mode.value = next; editingMemo.value = memo?.id ?? null
+  archived.value = memo?.version ?? null
   projectId.value = memo?.project_id ?? configured.value[0]?.id ?? null
   title.value = memo?.title || ''; notes.value = memo?.notes || ''
   keptAttachments.value = [...(memo?.attachments ?? [])]
@@ -478,6 +530,13 @@ async function fetchCommitMessages() {
 async function saveForm() {
   if (mode.value === 'memo' && memoNotesTooLong.value) return
   await run(async () => {
+    if (archived.value && editingMemo.value) {
+      await api(`/deployments/memos/${editingMemo.value}/archive`, 'PATCH', { version_id: versionId.value })
+      editor.value?.close()
+      await loadMemos()
+      feedback.value = '归档版本号已更新'
+      return
+    }
     const targetSites = project.value?.level === 'national' ? project.value.sites : sites.value
     if (!projectId.value || !targetSites.length) throw new Error('请至少选择一个适用机房')
     const payload = { project_id: projectId.value, sites: targetSites }
@@ -486,7 +545,8 @@ async function saveForm() {
       const attachments = []
       for (const file of pendingAttachments.value) attachments.push(await encodeMemoFile(file))
       await api(editingMemo.value ? `${root}/${editingMemo.value}` : root, editingMemo.value ? 'PUT' : 'POST',
-        { ...payload, title: title.value, notes: notes.value, attachments, remove_attachment_ids: removedAttachmentIds.value })
+        { ...payload, version_id: versionId.value, title: title.value, notes: notes.value, attachments, remove_attachment_ids: removedAttachmentIds.value })
+      if (!editingMemo.value) memoList.value.page = 1
       await showSection('memos')
       feedback.value = '备忘已保存'
     } else {
@@ -512,7 +572,6 @@ async function saveForm() {
 <template>
   <Teleport v-if="tab !== 'overview'" defer to="#deployment-page-actions">
     <template v-if="tab === 'memos'">
-      <label class="release-memo-status">备忘状态<select v-model="memoStatus"><option value="pending">未完成</option><option value="done">已完成</option><option value="all">全部</option></select></label>
       <button v-if="!readOnlyMemos" type="button" class="primary-button" :disabled="busy || !configured.length" @click="openForm('memo')">新增备忘</button>
     </template>
     <template v-else-if="admin">
@@ -520,7 +579,7 @@ async function saveForm() {
       <button type="button" class="secondary-button" :disabled="busy || !configured.length" @click="openForm('baseline')">补录部署基线</button>
     </template>
   </Teleport>
-  <section class="panel deployment" :class="{ 'deployment-overview': tab === 'overview' }">
+  <section class="panel deployment" :class="{ 'deployment-overview': tab === 'overview' || tab === 'memos' }">
     <p v-if="error" class="review-error" role="alert">{{ error }}</p>
     <p v-if="feedback" role="status">{{ feedback }}</p>
 
@@ -627,33 +686,96 @@ async function saveForm() {
     </template>
 
     <template v-else>
-      <p v-if="!visibleMemos.length" class="empty">暂无符合条件的备忘</p>
-      <article v-for="memo in visibleMemos" :key="memo.id" class="release-memo">
-        <div>
-          <h3>{{ memo.title }}</h3>
-          <p class="release-muted">{{ projectName(memo.project_id) }} · {{ networkName(memo.network) }} · {{ memo.done ? '已完成' : '未完成' }}<span v-if="memo.version"> · 已归档至 {{ memo.version.number }}</span></p>
-          <p v-if="memo.notes" class="release-notes">{{ memo.notes }}</p>
-          <ul v-if="memo.attachments?.length" class="release-attachments" aria-label="备忘附件">
-            <li v-for="file in memo.attachments" :key="file.id"><a :href="memoAttachmentUrl(memo.id, file.id)">{{ file.name }}</a></li>
-          </ul>
-        </div>
-        <div class="release-memo-actions">
-          <button v-if="!readOnlyMemos && !memo.version" class="mini-button" :disabled="busy || !configured.some(p => p.id === memo.project_id && p.network === memo.network)" @click="openForm('memo', memo)">编辑</button>
-          <button v-if="!readOnlyMemos" class="mini-button danger" :disabled="busy" @click="deleteMemo(memo)">删除</button>
-        </div>
-        <details>
-          <summary>发版进度（{{ memo.targets.filter(item => item.done).length }}/{{ memo.targets.length }}）</summary>
-          <div class="release-targets">
-            <label v-for="item in memo.targets" :key="item.site">
-              <input type="checkbox" :checked="item.done" :disabled="busy || readOnlyMemos || !item.can_complete"
-                @change="item.plan_id && item.item_id && toggleCompletion($event, item.plan_id, item.item_id, item.done)" />
-              {{ siteName(item.site) }}<small v-if="item.baseline_covered">已由基线覆盖</small><small v-else-if="!item.plan_id">待纳入清单</small>
-            </label>
-          </div>
-        </details>
-      </article>
+      <form class="release-toolbar" @submit.prevent="searchMemos()">
+        <label>项目名称<select v-model="memoProject" :disabled="busy">
+          <option value="">全部项目</option><option v-for="[id, name] in planProjects" :key="id" :value="String(id)">{{ name }}</option>
+        </select></label>
+        <label>归档版本号<input v-model.trim="memoVersion" type="search" placeholder="输入版本号" :disabled="busy" /></label>
+        <label>备忘状态<select v-model="memoStatus" :disabled="busy" @change="searchMemos()"><option value="pending">未完成</option><option value="done">已完成</option><option value="all">全部</option></select></label>
+        <button type="submit" class="primary-button" :disabled="busy">查询</button>
+        <button type="button" class="secondary-button" :disabled="busy" @click="searchMemos(true)">重置</button>
+      </form>
+      <div ref="memoRows" class="release-table memo-rows" tabindex="0" aria-label="发版备忘列表">
+        <table>
+          <colgroup>
+            <col /><col style="width: 16rem" /><col style="width: 10rem" /><col style="width: 9rem" />
+            <col span="2" style="width: 6.5rem" /><col style="width: 6rem" /><col span="2" style="width: 7rem" /><col span="2" style="width: 4.5rem" />
+          </colgroup>
+          <thead><tr>
+            <th v-for="label in ['任务名称', '备注', '部署位置+网络类型', '所属项目', '新增时间', '修改时间', '归档版本', '发版进度(n/m)', '下载附件', '编辑', '删除']" :key="label" scope="col">{{ label }}</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="memo in memoList.items" :key="memo.id">
+              <td><strong class="memo-cut" :title="memo.title">{{ memo.title }}</strong></td>
+              <td>
+                <span class="memo-cut">{{ shortNotes(memo.notes) || '—' }}</span>
+                <button v-if="shortNotes(memo.notes) !== memo.notes || memo.attachments.length || memo.notes.includes('\n')"
+                  type="button" class="release-link" aria-haspopup="dialog" @click="showMemo(memo, 'notes')">查看更多<span v-if="memo.attachments.length">（附件 {{ memo.attachments.length }}）</span></button>
+              </td>
+              <td><span class="memo-cut" :title="locationText(memo)">{{ locationText(memo) }}</span><small>{{ networkName(memo.network) }}</small></td>
+              <td><span class="memo-cut" :title="projectName(memo.project_id)">{{ projectName(memo.project_id) }}</span></td>
+              <td v-for="field in (['created_at', 'updated_at'] as const)" :key="field">
+                <time v-if="memo[field]" :datetime="memo[field]">{{ dateText(memo[field]) }}<small>{{ memoTime.format(new Date(memo[field])) }}</small></time>
+                <span v-else>—</span>
+              </td>
+              <td><span class="memo-cut" :title="memo.version?.number">{{ memo.version?.number || '—' }}</span></td>
+              <td><button type="button" class="mini-button" aria-haspopup="dialog" :aria-label="`发版进度 ${memo.title}`"
+                @click="showMemo(memo, 'progress')">{{ doneCount(memo) }}/{{ memo.targets.length }}</button></td>
+              <td><button type="button" class="mini-button" aria-haspopup="dialog" :disabled="!memo.attachments.length"
+                :title="memo.attachments.length ? `共 ${memo.attachments.length} 个附件` : '暂无附件'"
+                @click="showMemo(memo, 'attachments')">下载附件</button></td>
+              <td><button type="button" class="mini-button" :disabled="readOnlyMemos || busy || !configured.some(p => p.id === memo.project_id && p.network === memo.network)" @click="openForm('memo', memo)">编辑</button></td>
+              <td><button type="button" class="mini-button danger" :disabled="readOnlyMemos || busy" @click="deleteMemo(memo)">删除</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="!memoList.items.length" class="empty">暂无符合条件的备忘</p>
+      </div>
+      <nav class="meeting-pagination release-pagination" aria-label="发版备忘分页">
+        <span>共 {{ memoList.total }} 条 · 第 {{ memoList.page }} / {{ memoPages }} 页</span>
+        <button type="button" class="mini-button" :disabled="busy || memoList.page <= 1" @click="run(() => loadMemos(memoList.page - 1))">上一页</button>
+        <button type="button" class="mini-button" :disabled="busy || memoList.page >= memoPages" @click="run(() => loadMemos(memoList.page + 1))">下一页</button>
+      </nav>
     </template>
   </section>
+
+  <dialog ref="memoDialog" class="review-dialog summary-dialog release-dialog" aria-labelledby="memo-detail-title" @close="selectedMemo = null">
+    <header class="release-dialog-header">
+      <h2 id="memo-detail-title">{{ memoTitles[memoView] }}</h2>
+      <button class="mini-button" type="button" @click="memoDialog?.close()">关闭</button>
+    </header>
+    <template v-if="selectedMemo">
+      <h3>{{ selectedMemo.title }}</h3>
+      <div v-if="memoView !== 'progress'" :key="memoView" class="memo-scroll" tabindex="0">
+        <p v-if="memoView === 'notes'" class="release-notes">{{ selectedMemo.notes || '暂无备注' }}</p>
+        <p v-else>共 {{ selectedMemo.attachments.length }} 个附件，点击文件名下载。</p>
+        <ul v-if="selectedMemo.attachments.length" class="release-attachments" aria-label="备忘附件">
+          <li v-for="file in selectedMemo.attachments" :key="file.id"><a :href="memoAttachmentUrl(selectedMemo.id, file.id)" :download="file.name">{{ file.name }}</a></li>
+        </ul>
+      </div>
+      <template v-else>
+        <p>{{ projectName(selectedMemo.project_id) }} · {{ networkName(selectedMemo.network) }} · 已完成 {{ doneCount(selectedMemo) }}/{{ selectedMemo.targets.length }}</p>
+        <p v-if="error" role="alert" class="review-error">{{ error }}</p>
+        <div class="release-table memo-scroll">
+          <table>
+            <thead><tr><th>部署位置</th><th>目标版本</th><th>发版状态</th><th>计划时间</th><th>实际发版时间</th><th>检查完成</th></tr></thead>
+            <tbody>
+              <tr v-for="item in selectedMemo.targets" :key="item.site">
+                <td>{{ siteName(item.site) }}</td>
+                <td>{{ item.version || '—' }}</td>
+                <td>{{ item.baseline_covered ? '已由基线覆盖' : item.status === 'succeeded' ? '已发布' : item.plan_id ? '待发布' : '待纳入清单' }}</td>
+                <td>{{ item.scheduled_at ? dateText(item.scheduled_at) : '—' }}</td>
+                <td>{{ item.deployed_at ? dateText(item.deployed_at) : '—' }}</td>
+                <td><input type="checkbox" :aria-label="`${siteName(item.site)}检查完成`" :checked="item.done"
+                  :disabled="busy || readOnlyMemos || !item.can_complete"
+                  @change="item.plan_id && item.item_id && toggleCompletion($event, item.plan_id, item.item_id, item.done)" /></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </template>
+  </dialog>
 
   <dialog ref="editor" class="review-dialog summary-dialog release-dialog" aria-labelledby="release-editor-title" @cancel="busy && $event.preventDefault()">
     <form class="stack-form" @submit.prevent="saveForm">
@@ -677,7 +799,7 @@ async function saveForm() {
         <button type="button" class="secondary-button" :disabled="busy || !tagBranch || !tagName" @click="createTag">打标签</button>
       </details>
       <p v-if="repositoryFeedback" role="status">{{ repositoryFeedback }}</p>
-      <fieldset v-if="project && project.level !== 'national'" class="release-fieldset">
+      <fieldset v-if="!archived && project && project.level !== 'national'" class="release-fieldset">
         <legend>部署机房</legend>
         <div v-if="project.sites.length > 1" class="release-choice-actions">
           <button type="button" class="mini-button" :disabled="busy" @click="sites = [...project.sites]">全选</button>
@@ -692,6 +814,8 @@ async function saveForm() {
         </div>
       </fieldset>
       <template v-if="mode === 'memo'">
+        <p v-if="archived">{{ title }} · 当前归档版本号 {{ archived.number }}</p>
+        <template v-if="!archived">
         <label>任务名称<input v-model.trim="title" required maxlength="180" /></label>
         <label>备注<textarea v-model="notes" rows="4" :disabled="busy" :aria-invalid="memoNotesTooLong"
           aria-describedby="release-memo-notes-count" placeholder="记录配置修改、SQL 执行或其他上线操作" /></label>
@@ -721,6 +845,13 @@ async function saveForm() {
             </li>
           </ul>
         </fieldset>
+        </template>
+        <label>归档版本号<select v-model="versionId" :disabled="busy">
+          <option :value="null">留空</option>
+          <option v-if="archived && !archiveOptions.some(v => v.id === archived?.id)" :value="archived.id" disabled>{{ archived.number }}（已不可选）</option>
+          <option v-for="v in archiveOptions" :key="v.id" :value="v.id">{{ v.number }}</option>
+        </select></label>
+        <p class="archive-tip">若无特殊需要，请留空。系统在发版时自动归档至目标版本。</p>
       </template>
       <template v-else>
         <div v-if="versions.length" class="release-choice-actions">
@@ -830,7 +961,8 @@ async function saveForm() {
 .release-toolbar label { display: grid; gap: .25rem; }
 .release-toolbar input, .release-toolbar select { max-width: 14rem; }
 :global(#deployment-page-actions) { display: contents; }
-.release-memo-status { display: flex; align-items: center; gap: .4rem; white-space: nowrap; }
+.memo-rows { min-height: 0; overflow-y: auto; flex: 1; }
+.archive-tip { color: #bb152b; font-size: .9rem; }
 .release-scope { display: flex; gap: .65rem; margin: 0; border: 2px solid currentColor; padding: .5rem; }
 .release-scope legend { font-weight: 700; font-size: 12px; }
 .release-scope label { display: flex; align-items: center; }
@@ -842,7 +974,7 @@ async function saveForm() {
 .release-matrix :is(td, th[scope="col"]) { min-width: 9rem; }
 .release-matrix th:first-child { position: sticky; left: 0; z-index: 1; background: var(--panel, Canvas); min-width: 10rem; }
 :global(.shell .work-area.deployment-overview-work-area) { display: flex; flex-direction: column; overflow: hidden; }
-.deployment-overview { display: flex; flex-direction: column; min-height: 0; }
+.deployment-overview { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .deployment-overview .release-toolbar { flex-shrink: 0; }
 .release-matrix thead th { position: sticky; top: 0; z-index: 2; background: var(--panel, Canvas); }
 .release-matrix thead th:first-child { z-index: 3; }
@@ -853,10 +985,15 @@ async function saveForm() {
 .release-version { font-size: 1rem; font-weight: 700; }
 .release-upcoming { display: block; margin-top: .5rem; padding: .25rem .4rem; text-align: left; border: 1px solid var(--line, #cbd5e1); border-radius: .35rem; cursor: pointer; }
 .release-unconfigured { margin-top: 1rem; }
-.release-memo { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: start; border-top: 1px solid var(--line, #cbd5e1); padding-block: .85rem; }
-.release-memo details { grid-column: 1 / -1; }
-.release-memo-actions { display: flex; gap: .5rem; }
-.release-memo p, .release-memo h3 { margin-block: .2rem; }
+/* 行高固定，长文本和机房列表不改变各行占用空间。 */
+.memo-rows table { table-layout: fixed; min-width: 87rem; font-size: 14px; }
+.memo-rows :is(th, td) { padding: .5rem; vertical-align: middle; white-space: nowrap; }
+.memo-rows th { position: sticky; top: 0; z-index: 1; background: var(--panel, Canvas); }
+.memo-rows td { height: 4rem; line-height: 1.4; }
+.memo-cut { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memo-scroll { overflow: auto; max-height: 55dvh; }
+.memo-scroll table { white-space: nowrap; font-size: 14px; }
+.memo-scroll input { width: auto; }
 .release-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
 .release-dropzone { display: grid; gap: .5rem; border: 1px dashed var(--line, #cbd5e1); border-radius: .4rem; padding: .75rem; }
 .release-dropzone p { margin: 0; }

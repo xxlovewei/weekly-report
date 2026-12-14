@@ -65,6 +65,7 @@ class DeploymentMemo(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     targets: Mapped[list["DeploymentMemoTarget"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), onupdate=func.now())
     attachments: Mapped[list["DeploymentMemoAttachment"]] = relationship(
         cascade="all, delete-orphan", order_by="DeploymentMemoAttachment.id")
 

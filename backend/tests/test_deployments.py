@@ -24,6 +24,51 @@ def project_for(operator, level="regional", name="业务系统"):
     return response.json()["id"]
 
 
+def test_memo_archive_and_paging(gitlab_main):
+    operator, alice = client("admin"), client("alice")
+    project = project_for(operator)
+    version = version_for(operator, project, "1.0.0")
+    root = f"{ROOT}/memos"
+    body = {"project_id": project, "sites": ["beijing"], "title": "检查"}
+    assert alice.post(root, json={**body, "version_id": version}).status_code == 422
+    first = alice.post(root, json=body).json()
+    assert first["created_at"] and first["updated_at"] is None
+    plan, = create_plan(operator, project, version, "beijing")
+    assert alice.get(f"{ROOT}/projects/{project}/archive-versions").json() == [{"id": version, "number": "1.0.0"}]
+    dispatch(operator, plan)
+    dispatched = alice.get(root).json()[0]
+    assert dispatched["version"]["id"] == version and dispatched["updated_at"]
+    assert dispatched["targets"][0]["status"] == "ready"
+    assert dispatched["targets"][0]["version"] == "1.0.0"
+    alice.post(root, json={**body, "version_id": version})
+    page = alice.get(f"{root}?page=2&page_size=1&status=pending&project_id={project}&version=1.0").json()
+    assert page["total"] == 2 and page["items"][0]["id"] == first["id"]
+    path = f"{root}/{first['id']}/archive"
+    assert alice.patch(path, json={"version_id": -1}).status_code == 422
+    assert alice.patch(path, json={"version_id": None}).json()["version"] is None
+    assert alice.get(f"{root}?page=1&version=1.0").json()["total"] == 1
+
+
+def test_dispatch_preserves_manual_archive_and_success_respects_clear(gitlab_main):
+    operator, alice = client("admin"), client("alice")
+    project = project_for(operator)
+    old = version_for(operator, project, "1.9.0")
+    new = version_for(operator, project, "1.10.0")
+    create_plan(operator, project, old, "shanghai")
+    root = f"{ROOT}/memos"
+    memo = alice.post(root, json={"project_id": project, "title": "核验", "sites": ["beijing"],
+                                 "version_id": old}).json()
+    plan, = create_plan(operator, project, new, "beijing")
+    ready = dispatch(operator, plan)
+    assert alice.get(root).json()[0]["version"]["id"] == old
+    assert alice.patch(f"{root}/{memo['id']}/archive", json={"version_id": None}).status_code == 200
+    path = f"{ROOT}/plans/{ready['id']}/items/{ready['items'][0]['id']}"
+    checked = alice.patch(path, json={"done": True}).json()
+    assert success(operator, checked).status_code == 200
+    page = alice.get(f"{root}?page=1&status=done").json()
+    assert page["total"] == 1 and page["items"][0]["version"] is None
+
+
 def test_memo_attachments_and_notes_limit(monkeypatch):
     admin = client("admin")
     author = client("alice")
@@ -369,7 +414,7 @@ def test_release_result_requires_completed_checklist_and_failure_keeps_current_v
     assert failed["status"] == "failed" and failed["rolled_back_at"] and failed["deployed_at"] is None
     current, = alice.get(f"{ROOT}/overview").json()["targets"]
     assert current["current"]["version"]["id"] == baseline and "planned" not in current
-    assert alice.get(f"{ROOT}/memos").json()[0]["version"] is None
+    assert alice.get(f"{ROOT}/memos").json()[0]["version"]["id"] == target
     history, = operator.get(f"{ROOT}/plans?history=true&start=2026-01-02&end=2026-01-02").json()
     assert history["id"] == failed["id"]
     assert operator.post(f"{path}/cancel", json={"revision": failed["revision"]}).status_code == 409
@@ -464,7 +509,12 @@ def test_multi_site_release_updates_board_memos_and_history(gitlab_main):
     assert task["deployment_plan_id"] == beijing["id"]
     assert task["notes"] == ""
 
-    changed = alice.put(f"{ROOT}/memos/{memo_id}", json={**body, "notes": "已核对脚本"})
+    # 派发后版本已锁定内容，先清空再编辑，并重新选择待发布版本。
+    archive = f"{ROOT}/memos/{memo_id}/archive"
+    assert alice.put(f"{ROOT}/memos/{memo_id}", json=body).status_code == 409
+    assert alice.patch(archive, json={"version_id": None}).status_code == 200
+    changed = alice.put(f"{ROOT}/memos/{memo_id}", json={**body, "notes": "已核对脚本",
+                                                        "version_id": beijing["version"]["id"]})
     assert changed.status_code == 200, changed.text
     assert details(operator, beijing)["items"][0]["notes"] == "已核对脚本"
     card = next(row for row in alice.get("/api/board-tasks").json()["tasks"] if row["id"] == card["id"])
@@ -533,7 +583,7 @@ def test_checklist_refresh_then_withdraw(gitlab_main):
     plan = dispatch(operator, plan, [plan["items"][0]["id"]])
     assert member.get("/api/board-tasks").json()["tasks"] == []
     assert success(operator, plan).status_code == 200
-    assert member.get(f"{ROOT}/memos").json()[0]["version"] is None
+    assert member.get(f"{ROOT}/memos").json()[0]["version"]["id"] == version
 
 
 def test_gitlab_refs_are_queried_validated_and_saved(monkeypatch):

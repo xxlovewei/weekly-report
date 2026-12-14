@@ -965,7 +965,7 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
           </div>
         </div>
       </header>
-      <div class="work-area" :class="{ 'review-work-area': page === 'review-records', 'board-work-area': page === 'task-board', 'memo-work-area': page === 'memos', 'plan-work-area': planBoardOpen, 'deployment-overview-work-area': deploymentSection === 'overview' }"><p v-if="notice" class="message" :class="{ error: saveStatus === 'failed' || saveStatus === 'conflict' }" role="alert">{{ notice }}</p>
+      <div class="work-area" :class="{ 'review-work-area': page === 'review-records', 'board-work-area': page === 'task-board', 'memo-work-area': page === 'memos', 'plan-work-area': planBoardOpen, 'deployment-overview-work-area': deploymentSection === 'overview' || deploymentSection === 'memos' }"><p v-if="notice" class="message" :class="{ error: saveStatus === 'failed' || saveStatus === 'conflict' }" role="alert">{{ notice }}</p>
       <p v-if="messageJumpNotice" class="message error" role="alert">{{ messageJumpNotice }}</p>
       <ReviewConfig v-if="page === 'review-config' && isAdmin" :key="user.id" :account-id="user.id" />
       <Deployments v-else-if="deploymentSection" :key="`${user.id}-${deploymentSection === 'memos' ? sidebarMember : ''}`" :admin="isAdmin" :section="deploymentSection" :member-id="deploymentSection === 'memos' ? sidebarMember : null" :read-only-memos="isAdmin && sidebarMember !== null && sidebarMember !== user.id" />
