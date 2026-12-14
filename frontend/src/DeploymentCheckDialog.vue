@@ -27,9 +27,8 @@ onMounted(async () => {
       <button class="mini-button" type="button" @click="dialog?.close()">关闭</button>
     </header>
     <article v-if="item">
-      <h3>{{ item.title }}</h3>
-      <p>{{ item.project_name }} · {{ item.site_name }} · {{ item.version_number }}</p>
-      <DeploymentCheckContent :item="item" :plan-id="planId" :removed="item.removed" />
+      <h3>{{ item.project_name }} · {{ item.site_name }} · {{ item.version_number }}</h3>
+      <DeploymentCheckContent task-detail :item="item" :plan-id="planId" :removed="item.removed" />
     </article>
     <p v-else-if="error" class="review-error" role="alert">{{ error }}</p>
     <p v-else role="status">正在加载备忘检查详情…</p>
@@ -37,6 +36,11 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-article h3 { overflow-wrap: anywhere; }
-article p { margin-block: .35rem; }
+/* 短内容按原宽一半展示，长内容居中展开，窄屏保留边距。 */
+.summary-dialog {
+  width: max-content;
+  min-width: min(410px, calc(100% - 40px));
+  max-width: min(820px, calc(100% - 40px));
+}
+article h3 { margin: 1rem 0; overflow-wrap: anywhere; }
 </style>

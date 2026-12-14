@@ -5,7 +5,7 @@ import TaskDescription from './TaskDescription.vue'
 import TaskActions from './TaskActions.vue'
 import ReviewIssueDialog from './ReviewIssueDialog.vue'
 import DeploymentTaskIcon from './DeploymentTaskIcon.vue'
-import { deploymentLocation } from './deploymentRoutes'
+import DeploymentCheckDialog from './DeploymentCheckDialog.vue'
 import { sharedTaskTypes } from './taskTypes'
 import type { Category, Task, TaskField } from './types'
 const props = defineProps<{ tasks: Task[]; categories?: Category[]; readonly?: boolean; delegated?: boolean; workView?: boolean; busy?: boolean; targetTask?: number | null; plan?: boolean; isCurrentWeek?: boolean }>()
@@ -15,6 +15,8 @@ const draggedId = ref<number | null>(null)
 const dropTarget = ref<{ id: number; after: boolean } | null>(null)
 const selectedId = ref<number | null>(null)
 const openedIssue = ref<number | null>(null)
+// 详情按看板卡片查询，周明细编号不能用于此接口。
+const openedCheck = ref<{ planId: number; cardId: number } | null>(null)
 let keyboardHandle: HTMLButtonElement | null = null
 watch(() => props.busy, busy => {
   if (!busy && keyboardHandle) { keyboardHandle.focus(); keyboardHandle = null }
@@ -89,8 +91,9 @@ function openActions(event: MouseEvent | KeyboardEvent, id: number) {
           title="点击可查看审查记录的内容" aria-label="点击可查看审查记录的内容" @click="openedIssue = task.review_issue_id">
           <span aria-hidden="true">i</span>
         </button>
-        <RouterLink v-if="task.deployment_plan_id" class="task-transfer-mark task-meeting-link"
-          :to="deploymentLocation('plans', { plan: task.deployment_plan_id })" title="查看机房发版计划" aria-label="查看机房发版计划"><DeploymentTaskIcon /></RouterLink>
+        <button v-if="task.deployment_plan_id && task.board_task_id" class="task-transfer-mark task-meeting-link" type="button"
+          aria-haspopup="dialog" title="查看备忘检查详情" aria-label="查看备忘检查详情"
+          @click.stop="openedCheck = { planId: task.deployment_plan_id, cardId: task.board_task_id }"><DeploymentTaskIcon /></button>
         <RouterLink v-if="(!readonly || workView) && task.meeting_id && task.meeting_date" class="task-transfer-mark task-meeting-link"
           :to="{ name: 'meetings', query: { meeting: task.meeting_id } }"
           :title="`${task.meeting_date}会议指派，点击可跳转会议记录`"
@@ -111,4 +114,9 @@ function openActions(event: MouseEvent | KeyboardEvent, id: number) {
   </div>
   <TaskActions v-if="!readonly" ref="actions" :tasks="tasks" :busy="busy" :delegated="delegated" :is-current-week="isCurrentWeek" @move="reorder" @priority="(id, priority) => emit('edit', id, { priority })" @transfer="(id, userId) => emit('transfer', id, userId)" />
   <ReviewIssueDialog v-if="openedIssue !== null" :issue-id="openedIssue" @close="openedIssue = null" />
+  <DeploymentCheckDialog v-if="openedCheck" v-bind="openedCheck" @close="openedCheck = null" />
 </template>
+
+<style scoped>
+button.task-meeting-link { border: 0; padding: 0; background: transparent; }
+</style>
