@@ -9,6 +9,21 @@ import type { DeploymentCheckItem as Item } from './types'
 
 const props = defineProps<{ admin: boolean; section: DeploymentSection; memberId?: number | null; readOnlyMemos?: boolean }>()
 
+const copiedId = ref<number | null>(null)
+let copyTimer: number | undefined
+
+// 直接复制原文，保留列表省略的内容和换行。
+async function copyUpgrade(id: number, content: string) {
+  try {
+    await navigator.clipboard.writeText(content)
+    copiedId.value = id
+    window.clearTimeout(copyTimer)
+    copyTimer = window.setTimeout(() => { copiedId.value = null }, 1800)
+  } catch {
+    window.prompt('无法自动复制，请手动复制升级内容', content)
+  }
+}
+
 interface Version {
   id: number; number: string; branch: string | null; branch_url: string | null; sha: string | null
   tag: string | null; tag_url: string | null; tag_sha: string | null
@@ -675,7 +690,17 @@ async function saveForm() {
               <td><a v-if="row.version.branch" :href="row.version.branch_url || undefined" target="_blank" rel="noopener noreferrer">{{ row.version.branch }}</a><span v-else class="release-muted">—</span></td>
               <td><a v-if="row.version.tag" :href="row.version.tag_url || undefined" target="_blank" rel="noopener noreferrer">{{ row.version.tag }}</a><span v-else class="release-muted">—</span></td>
               <td>{{ dateText(isEditable(row) ? row.scheduled_at : row.rolled_back_at || row.deployed_at) }}</td>
-              <td><span class="release-upgrade-summary" :title="row.upgrade_content || undefined">{{ row.upgrade_content || '—' }}</span></td>
+              <td><div class="release-upgrade-cell">
+                <button v-if="row.upgrade_content" type="button" class="mini-button release-action-icon"
+                  title="复制升级内容" :aria-label="copiedId === row.id ? '已复制' : '复制升级内容'"
+                  @click="copyUpgrade(row.id, row.upgrade_content)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path v-if="copiedId === row.id" d="m4 12 5 5 11-11" />
+                    <g v-else><rect x="8" y="8" width="13" height="13" rx="2" /><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2" /></g>
+                  </svg>
+                </button>
+                <span class="release-upgrade-summary" :title="row.upgrade_content || undefined">{{ row.upgrade_content || '—' }}</span>
+              </div></td>
               <td>{{ states[row.status] }}</td>
               <td><div class="release-row-actions">
                 <template v-if="admin && isEditable(row)">
@@ -1051,6 +1076,7 @@ async function saveForm() {
 .release-dialog .release-toolbar { margin: 0; }
 .release-fieldset { border: 1px solid var(--line, #cbd5e1); border-radius: .5rem; padding: .5rem .75rem; }
 .release-choice-actions { display: flex; gap: .5rem; }
+.release-upgrade-cell { display: flex; align-items: center; gap: 6px; }
 .release-upgrade-summary { display: block; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .release-row-actions { display: flex; flex-wrap: wrap; gap: .45rem; min-width: 12rem; }
 .release-check-trigger { display: inline-flex; }
