@@ -2,7 +2,8 @@
 import { taskStatuses, progressStyle } from './taskStatuses'
 import { version } from '../package.json'
 const brandLogo = `${import.meta.env.BASE_URL}logo.png`
-import { defineAsyncComponent, computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import SystemManagement from "./SystemManagement.vue"
+import { provide, defineAsyncComponent, computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
 import MonthCalendar from './MonthCalendar.vue'
 import MeetingEditor from './MeetingEditor.vue'
@@ -20,7 +21,7 @@ import { addDays, mondayOf, mondayToWeekInput, todayShanghai, weekInputToMonday,
 import { moveReportTab, restoreReportTabOrder } from './reportTabOrder'
 import { desktopNotificationPermission, subscribeToMessages } from './notificationStream'
 import { deploymentLocation, deploymentSections } from './deploymentRoutes'
-import type { Category, LiveMessage, Meeting, MeetingPage, ReportTab, Task, TaskField, User, UserRole, WeekData } from './types'
+import type { Category, LiveMessage, Meeting, MeetingPage, ReportTab, Task, TaskField, User, WeekData } from './types'
 
 const MemoWall = defineAsyncComponent(() => import('./MemoWall.vue'))
 
@@ -29,16 +30,8 @@ const user = ref<User | null>(null), ready = ref(false), mobileOpen = ref(false)
 const mobileSidebarQuery = window.matchMedia('(max-width: 800px)')
 const desktopSidebar = ref(!mobileSidebarQuery.matches), sidebarCollapsed = ref(false)
 const compactSidebar = computed(() => desktopSidebar.value && sidebarCollapsed.value)
-const deploymentMenuOpen = ref(false)
-const compactDeploymentMenuOpen = ref(false)
-const deploymentSubmenuOpen = computed(() => compactSidebar.value ? compactDeploymentMenuOpen.value : deploymentMenuOpen.value)
 const activeDeploymentSection = computed(() => deploymentSections.find(section => section.name === route.name))
 const deploymentSection = computed(() => activeDeploymentSection.value?.id)
-watch(deploymentSection, section => { if (section) deploymentMenuOpen.value = true }, { immediate: true })
-function toggleDeploymentMenu() {
-  if (compactSidebar.value) compactDeploymentMenuOpen.value = !compactDeploymentMenuOpen.value
-  else deploymentMenuOpen.value = !deploymentMenuOpen.value
-}
 function updateSidebarViewport(event: MediaQueryListEvent) { desktopSidebar.value = !event.matches }
 const navItems = [
   { name: 'work', label: '本周工作', icon: 'M8 7V3h8v4 M3 7h18v13H3z M3 12h18 M10 12v2h4v-2' },
@@ -53,21 +46,44 @@ const navItems = [
   { name: 'scheduled-tasks', label: '定时任务', icon: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z M12 7v5l3 2' },
   { name: 'users', label: '用户管理', icon: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M22 21v-2a4 4 0 0 0-3-4 M17 3a4 4 0 0 1 0 8' },
 ] as const
-const adminPages = ['users', 'review-config', 'scheduled-tasks']
-function userRoles(item: User): UserRole[] {
-  return item.roles ?? [item.role]
+// 登录响应提供有效菜单，组件只从本地路由白名单载入。
+const systemPages = ['users','departments','menus','roles','permissions']
+const can = (key:string) => !!(user.value?.superuser || user.value?.permissions?.includes(key))
+provide('can',can)
+const allowed = (key:string) => ['password','login','no-access'].includes(key) || user.value?.pages?.includes(key)
+const navigation = computed(()=>user.value?.navigation||[])
+const home = () => ({name:navigation.value.find(m=>m.page)?.page || 'no-access'})
+const isAdmin = computed(()=>!!user.value?.superuser || !!user.value?.delegated?.includes(String(route.name)+':view'))
+const opened = reactive<Record<string,boolean>>({})
+const visibleNavItems = computed(()=>navigation.value.map(m=>({
+  name:m.code, label:m.name, parent:m.parent, page:m.page,
+  icon:navItems.find(i=>i.name===(m.icon||m.page||m.code))?.icon||'M3 4h7l2 3h9v13H3z'
+})))
+watch([navigation,()=>route.name],()=>{
+  const parent=navigation.value.find(m=>m.page===route.name)?.parent
+  if(parent) opened[parent]=true
+},{immediate:true})
+async function refreshAccess(){
+  try{
+    const result=await api<{user:User;csrf_token:string}>('/auth/me')
+    if(!user.value||result.user.id!==user.value.id)return
+    const changed=JSON.stringify(user.value)!==JSON.stringify(result.user)
+    if(!changed)return
+    user.value=result.user
+    if(!hasPending() && allowed(String(route.name)))await loadPage()
+    if(!allowed(String(route.name))) await router.replace(home())
+  }catch(e){if((e as {status:number}).status===401) await showLoginAfterRevocation()}
 }
-function sameRoles(left: UserRole[], right: UserRole[]) {
-  return left.length === right.length && left.every(role => right.includes(role))
-}
-const isAdmin = computed(() => !!user.value && userRoles(user.value).includes('admin'))
-const visibleNavItems = computed(() => navItems.filter(item => !adminPages.includes(item.name) || isAdmin.value))
+let permissionsTimer:ReturnType<typeof setInterval>
+onMounted(()=>{permissionsTimer=setInterval(()=>{if(user.value&&!document.hidden)void refreshAccess()},30000)})
+onUnmounted(()=>clearInterval(permissionsTimer))
 const sidebarTourActive = ref(false)
 const seenGuides = new Set<string>()
 const selectedWeek = ref(mondayOf(todayShanghai()))
 const currentWorkWeek = ref('')
 const currentReportWeek = ref(selectedWeek.value)
 const futureReport = computed(() => selectedWeek.value > currentReportWeek.value)
+const editableMembers = ref<number[]>([]), deletableMembers = ref<number[]>([])
 const workMembers = ref<ReportTab[]>([])
 const workMember = ref<number | null>(null)
 const sidebarMember = ref<number | null>(null)
@@ -77,8 +93,8 @@ const delegatedWork = computed(() => workMember.value !== null && workMember.val
 const futureWork = computed(() => !!currentWorkWeek.value && selectedWeek.value > currentWorkWeek.value)
 const workReadonly = computed(() => futureWork.value
   ? delegatedWork.value || selectedWeek.value !== addDays(currentWorkWeek.value, 7)
-  : !isAdmin.value && selectedWeek.value !== currentWorkWeek.value)
-const canManageOwnWork = computed(() => !workReadonly.value && !delegatedWork.value && !workLoading.value)
+  : !can('work:history') && selectedWeek.value !== currentWorkWeek.value)
+const canManageOwnWork = computed(() => can('work:create') && !workReadonly.value && !delegatedWork.value && !workLoading.value)
 const workMemberQuery = computed(() => delegatedWork.value ? `user_id=${workMember.value}` : '')
 function workPath(suffix = '', revision = false) {
   const query = [workMemberQuery.value, revision ? `revision=${week.value.revision}` : ''].filter(Boolean).join('&')
@@ -197,7 +213,7 @@ const workTasks = computed(() => futureWork.value ? week.value.plans ?? [] : wee
 const planBoardOpen = ref(false), planBoardTrigger = ref<HTMLButtonElement | null>(null)
 const draggedPlanCard = ref<number | null>(null), planDropActive = ref(false)
 const plannedCardIds = computed(() => new Set((week.value.plans ?? []).flatMap(plan => plan.board_task_id == null ? [] : [plan.board_task_id])))
-const categories = ref<Category[]>([]), users = ref<User[]>([]), tabs = ref<ReportTab[]>([])
+const categories = ref<Category[]>([]), tabs = ref<ReportTab[]>([])
 const activeTab = ref<number | null>(null), reportWeekData = ref<WeekData | null>(null)
 const reportTasks = computed(() => (futureReport.value ? reportWeekData.value?.plans : reportWeekData.value?.tasks) ?? [])
 const draggedReportTabId = ref<number | null>(null)
@@ -212,8 +228,8 @@ const meetingFilter = reactive({ date_from: '', date_to: '', content: '', status
 const notice = ref(''), saveStatus = ref<'saved' | 'saving' | 'failed' | 'conflict'>('saved')
 const mutating = ref(false)
 const newCategory = ref(''), categoryDrafts = reactive<Record<number, string>>({})
-const newUser = reactive({ username: '', display_name: '', password: '', roles: ['user'] as UserRole[], status: '正常' as User['status'] })
-const userDrafts = reactive<Record<number, { username: string; display_name: string; roles: UserRole[]; status: User['status']; password: string }>>({})
+
+
 const passwordForm = reactive({ old_password: '', new_password: '', confirm_password: '' })
 const modal = ref<null | { taskId: number }>(null)
 const modalFirst = ref<HTMLButtonElement | null>(null)
@@ -261,14 +277,14 @@ watch([sidebarTourAccount, page], async ([account, activePage], _previous, onCle
   if (cancelled) return
 
   stop = module.startSidebarTour({
-    menu: visibleNavItems.value.filter(item => item.name !== 'memos' && item.name !== 'review-config' && item.name !== 'review-records' && item.name !== 'scheduled-tasks' && item.name !== 'task-board' && item.name !== 'deployments'),
+    menu: navItems.filter(item=>navigation.value.some(m=>m.code===item.name&&!m.parent)).filter(item => item.name !== 'memos' && item.name !== 'review-config' && item.name !== 'review-records' && item.name !== 'scheduled-tasks' && item.name !== 'task-board' && item.name !== 'deployments'),
     showMeetingShortcut: activePage === 'reports',
     setCollapsed: collapsed => { sidebarCollapsed.value = collapsed },
     onShown: () => markGuideSeen(key),
     onClosed: close,
   })
 }, { flush: 'post' })
-const title = computed(() => ({ work: '本周工作', 'task-board': '任务看板', memos: '备忘提醒', reports: '周报汇总', categories: '任务类型', meetings: '会议记录', users: '用户管理', password: '修改密码', 'review-config': '审查配置', 'review-records': '审查记录', deployments: '发版管理', messages: '消息中心', 'scheduled-tasks': '定时任务' }[page.value] || '周报'))
+const title = computed(() => navigation.value.find(m=>m.page===route.name && !deploymentSection.value)?.name || ({ 'no-access':'暂无可访问页面', work: '本周工作', 'task-board': '任务看板', memos: '备忘提醒', reports: '周报汇总', categories: '任务类型', meetings: '会议记录', users: '用户管理', password: '修改密码', 'review-config': '审查配置', 'review-records': '审查记录', deployments: '发版管理', messages: '消息中心', 'scheduled-tasks': '定时任务' }[page.value] || '周报'))
 const taskFontSizeKey = 'zhoubao.task-font-size'
 function loadTaskFontSize() {
   try {
@@ -488,19 +504,21 @@ async function loadPage() {
   try {
     if (page.value === 'work') {
       workLoading.value = true
-      const context = await api<{ current_week: string; members: ReportTab[] }>('/work-context')
+      const context = await api<{ current_week: string; members: ReportTab[]; editable:number[]; deletable:number[] }>('/work-context')
       if (serial !== loadSerial) return
       const requestedWeek = validDay(route.query.week)
       if (requestedWeek && mondayOf(requestedWeek) === requestedWeek) selectedWeek.value = requestedWeek
       else if (!currentWorkWeek.value) selectedWeek.value = context.current_week
       currentWorkWeek.value = context.current_week
       workMembers.value = context.members
+      editableMembers.value=context.editable; deletableMembers.value=context.deletable
       // 看板定位带上所属成员，刷新链接后也能打开同一份周明细。
       if (targetTask.value) {
         const member = workMembers.value.find(item => String(item.id) === route.query.user_id)
         workMember.value = member && member.id !== user.value.id ? member.id : null
       }
       if (!workMembers.value.some(member => member.id === workMember.value)) workMember.value = null
+      if(!workMember.value && context.members.length && !context.members.some(m=>m.id===user.value?.id)) workMember.value=context.members[0].id
       const categoryPath = workMemberQuery.value ? `/categories?${workMemberQuery.value}` : '/categories'
       const [weekData, categoryData] = await Promise.all([api<WeekData>(workPath()), api<Category[]>(categoryPath)])
       if (serial !== loadSerial) return
@@ -518,7 +536,7 @@ async function loadPage() {
       todayWeeklyMeetingLoading.value = true
       const [newTabs, weeklyMeeting] = await Promise.all([
         api<ReportTab[]>(`/reports/${selectedWeek.value}`),
-        findTodayWeeklyMeeting(),
+        can('meetings:view')?findTodayWeeklyMeeting():null,
       ])
       if (serial !== loadSerial) return
       todayWeeklyMeeting.value = weeklyMeeting
@@ -527,14 +545,11 @@ async function loadPage() {
       if (activeTab.value) await loadReportMember(activeTab.value)
       return
     } else if (isAdmin.value && (page.value === 'task-board' || deploymentSection.value === 'memos')) {
-      sidebarMembers.value = (await api<{ members: ReportTab[] }>('/work-context')).members
-      if (!sidebarMembers.value.some(member => member.id === sidebarMember.value)) sidebarMember.value = user.value.id
+      sidebarMembers.value = (await api<{ members: ReportTab[] }>('/work-context?section='+String(route.name))).members
+      if (!sidebarMembers.value.some(member => member.id === sidebarMember.value)) sidebarMember.value = sidebarMembers.value.find(m=>m.id===user.value?.id)?.id ?? sidebarMembers.value[0]?.id ?? user.value.id
     } else if (page.value === 'categories') {
       categories.value = await api<Category[]>('/categories')
       categories.value.forEach(item => { categoryDrafts[item.id] = item.name })
-    } else if (page.value === 'users' && isAdmin.value) {
-      users.value = await api<User[]>('/users')
-      users.value.forEach(item => { userDrafts[item.id] = { username: item.username, display_name: item.display_name, roles: [...userRoles(item)], status: item.status, password: '' } })
     } else if (page.value === 'meetings') {
       await loadMeetings()
     }
@@ -640,8 +655,8 @@ async function exportReports() {
     const people = new Map<number, { name: string; rows: (string | number)[][] }>()
     const dayNames = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
     for (const weekStart of weeksInRange(start, end)) {
-      const members = await api<ReportTab[]>(`/reports/${weekStart}`)
-      const reports = await Promise.all(members.map(async member => ({ member, tasks: (await api<WeekData>(`/reports/${weekStart}/users/${member.id}`)).tasks })))
+      const members = await api<ReportTab[]>(`/reports/${weekStart}?export=1`)
+      const reports = await Promise.all(members.map(async member => ({ member, tasks: (await api<WeekData>(`/reports/${weekStart}/users/${member.id}?export=1`)).tasks })))
       for (const { member, tasks } of reports) {
         const person = people.get(member.id) || { name: member.name, rows: [] }
         for (const task of tasks) person.rows.push([weekStart, task.category_name || '', task.task_group, task.description, task.status || '未开始', task.work_days.map(day => dayNames[day - 1]).join('、'), task.notes])
@@ -690,7 +705,7 @@ async function login(event: Event) {
     const form = new FormData(event.currentTarget as HTMLFormElement)
     const result = await credentialApi<{ user: User; csrf_token: string }>('/auth/login', { username: form.get('username'), password: form.get('password') })
     user.value = result.user; setCsrf(result.csrf_token); notice.value = ''
-    await router.replace(result.user.must_change_password ? '/password' : '/work')
+    await router.replace(result.user.must_change_password ? '/password' : home())
     await loadPage()
   } catch (error) { showError(error) }
 }
@@ -715,46 +730,11 @@ async function deleteCategory(id: number) {
   if (!window.confirm('删除这个任务类型？已有任务仍保留原名称。')) return
   try { await api(`/categories/${id}`, 'DELETE'); await loadPage() } catch (error) { showError(error) }
 }
-async function createUser() {
-  if (!newUser.roles.length) { notice.value = '请至少选择一个角色。'; return }
-  try {
-    await credentialApi('/users', newUser)
-    Object.assign(newUser, { username: '', display_name: '', password: '', roles: ['user'], status: '正常' })
-    await loadPage()
-  } catch (error) { showError(error) }
-}
-async function saveUser(id: number) {
-  const { username, display_name, roles, status } = userDrafts[id]
-  const current = users.value.find(item => item.id === id)
-  if (!current) return
-  if (!roles.length) { notice.value = '请至少选择一个角色。'; return }
-  try {
-    const updated = await api<User>(`/users/${id}`, 'PATCH', {
-      username, display_name, status, ...(sameRoles(userRoles(current), roles) ? {} : { roles }),
-    })
-    if (user.value?.id === id) {
-      if (!sameRoles(userRoles(user.value), userRoles(updated)) || updated.status === '锁定') {
-        await showLoginAfterRevocation()
-        return
-      }
-      user.value = updated
-    }
-    await loadPage()
-  } catch (error) { showError(error) }
-}
-async function deleteUser(item: User) {
-  if (!window.confirm(`删除 ${item.display_name}？该用户将从列表移除，历史周报会保留。`)) return
-  try { await api(`/users/${item.id}`, 'DELETE'); await loadPage() } catch (error) { showError(error) }
-}
-async function resetPassword(id: number) {
-  try { await credentialApi(`/users/${id}/password`, { password: userDrafts[id].password }); userDrafts[id].password = ''; if (user.value?.id === id) await showLoginAfterRevocation(); notice.value = '密码已重置，用户需重新登录。' } catch (error) { showError(error) }
-}
-
 const removeRouteGuard = router.beforeEach(async (to, from) => {
   if (!ready.value || !user.value || to.fullPath === from.fullPath) return
-  if (to.name === 'login' && !signingOut) return user.value.must_change_password ? '/password' : '/work'
+  if (to.name === 'login' && !signingOut) return user.value.must_change_password ? '/password' : home()
   if (user.value.must_change_password && to.name !== 'password' && !signingOut) return '/password'
-  if (adminPages.includes(String(to.name)) && !isAdmin.value) return '/work'
+  if (!allowed(String(to.name))) return home()
   if (hasPending()) {
     try { if (structuralPromise) await structuralPromise; await flushPending() } catch { notice.value = '当前修改尚未保存，请先重试。'; return false }
   }
@@ -769,7 +749,7 @@ onMounted(async () => {
   catch { await router.replace('/login') }
   ready.value = true
   if (user.value?.must_change_password) await router.replace('/password')
-  else if (user.value && (page.value === 'login' || (adminPages.includes(page.value) && !isAdmin.value))) await router.replace('/work')
+  else if (user.value && (page.value === 'login' || !allowed(String(route.name)))) await router.replace(home())
   if (user.value) await loadPage()
 })
 onUnmounted(() => { mobileSidebarQuery.removeEventListener('change', updateSidebarViewport); removeRouteGuard(); window.removeEventListener('beforeunload', beforeUnload); document.removeEventListener('invalid', localizeInvalid, true); document.removeEventListener('input', clearValidation, true); document.removeEventListener('change', clearValidation, true); if (timer) clearTimeout(timer); if (maxWaitTimer) clearTimeout(maxWaitTimer) })
@@ -853,25 +833,22 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
       </div>
       <div id="sidebar-body" class="sidebar-body">
         <nav v-if="!user.must_change_password" aria-label="主导航">
-          <template v-for="item in visibleNavItems" :key="item.name">
-          <button :data-sidebar-tour="item.name" class="sidebar-link" type="button" :class="{ active: page === item.name }"
-            :aria-current="page === item.name && item.name !== 'deployments' ? 'page' : undefined" :aria-label="item.label" :title="compactSidebar ? item.label : undefined"
-            :aria-expanded="item.name === 'deployments' ? deploymentSubmenuOpen : undefined"
-            :aria-controls="item.name === 'deployments' ? 'deployment-submenu' : undefined"
-            @click="item.name === 'deployments' ? toggleDeploymentMenu() : navigate(item.name)">
-            <svg class="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="item.icon" /></svg>
-            <span v-if="!compactSidebar">{{ item.label }}</span>
-            <span v-if="item.name === 'deployments'" class="sidebar-disclosure" aria-hidden="true">{{ deploymentSubmenuOpen ? '▾' : '▸' }}</span>
-          </button>
-          <div v-if="item.name === 'deployments'" v-show="deploymentSubmenuOpen" id="deployment-submenu" class="sidebar-submenu">
-            <button v-for="section in deploymentSections" :key="section.id" type="button" class="sidebar-link"
-              :class="{ active: page === 'deployments' && deploymentSection === section.id }"
-              :aria-current="page === 'deployments' && deploymentSection === section.id ? 'page' : undefined"
-              :aria-label="section.label" :title="compactSidebar ? section.label : undefined" @click="navigate(section.name)">
-              <svg v-if="compactSidebar" class="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="section.icon" /></svg>
-              <span v-else>{{ section.label }}</span>
+          <template v-for="item in visibleNavItems.filter(m=>!m.parent)" :key="item.name">
+            <button :data-sidebar-tour="item.name" class="sidebar-link" type="button" :class="{active:route.name===item.page}"
+              :aria-current="route.name===item.page?'page':undefined" :aria-label="item.label" :title="compactSidebar?item.label:undefined"
+              :aria-expanded="!item.page?!!opened[item.name]:undefined" @click="item.page?navigate(item.page):opened[item.name]=!opened[item.name]">
+              <svg class="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="item.icon"/></svg>
+              <span v-if="!compactSidebar">{{item.label}}</span>
+              <span v-if="!item.page" class="sidebar-disclosure">{{opened[item.name]?'▾':'▸'}}</span>
             </button>
-          </div>
+            <div v-if="!item.page" v-show="opened[item.name]" class="sidebar-submenu">
+              <button v-for="child in visibleNavItems.filter(m=>m.parent===item.name)" :key="child.name" type="button" class="sidebar-link"
+                :class="{active:route.name===child.page}" :aria-current="route.name===child.page?'page':undefined"
+                :aria-label="child.label" :title="compactSidebar?child.label:undefined" @click="navigate(child.page!)">
+                <svg v-if="compactSidebar" class="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="child.icon"/></svg>
+                <span v-else>{{child.label}}</span>
+              </button>
+            </div>
           </template>
         </nav>
       </div>
@@ -952,28 +929,28 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
                 <button v-else-if="canManageOwnWork && selectedWeek === currentWorkWeek" class="primary-button" type="button" :disabled="mutating" @click="addTask">＋ 新增任务</button>
               </template>
               <template v-else>
-                <button class="primary-button" type="button" :disabled="reportExporting" @click="openReportExport">⇩ 导出Excel</button>
-                <button class="primary-button" data-sidebar-tour="meeting-shortcut" type="button" :disabled="todayWeeklyMeetingLoading" @click="openMeeting(todayWeeklyMeeting)">
+                <button class="primary-button" type="button" v-if="can('reports:export')" :disabled="reportExporting" @click="openReportExport" >⇩ 导出Excel</button>
+                <button class="primary-button" v-if="can(todayWeeklyMeeting?'meetings:update':'meetings:create')" data-sidebar-tour="meeting-shortcut"  type="button" :disabled="todayWeeklyMeetingLoading" @click="openMeeting(todayWeeklyMeeting)">
                   <span aria-hidden="true">{{ todayWeeklyMeeting ? '✎' : '＋' }}</span> {{ meetingActionLabel }}
                 </button>
               </template>
             </template>
             <div v-if="deploymentSection" id="deployment-page-actions"></div>
             <div v-if="page === 'memos'" id="memo-page-actions"></div>
-            <button v-if="!user.must_change_password" class="secondary-button" type="button" @click="navigate('messages')">消息中心<span v-if="unreadMessages" class="unread-count" :aria-label="`未读 ${unreadMessages} 条`">{{ unreadMessages > 99 ? '99+' : unreadMessages }}</span></button>
+            <button v-if="!user.must_change_password && can('messages:view')" class="secondary-button" type="button" @click="navigate('messages')">消息中心<span v-if="unreadMessages" class="unread-count" :aria-label="`未读 ${unreadMessages} 条`">{{ unreadMessages > 99 ? '99+' : unreadMessages }}</span></button>
             <button v-if="page === 'review-records'" class="primary-button" type="button" @click="summaryRequest++">审查总结</button>
           </div>
         </div>
       </header>
       <div class="work-area" :class="{ 'review-work-area': page === 'review-records', 'board-work-area': page === 'task-board', 'memo-work-area': page === 'memos', 'plan-work-area': planBoardOpen, 'deployment-overview-work-area': deploymentSection === 'overview' || deploymentSection === 'memos' }"><p v-if="notice" class="message" :class="{ error: saveStatus === 'failed' || saveStatus === 'conflict' }" role="alert">{{ notice }}</p>
       <p v-if="messageJumpNotice" class="message error" role="alert">{{ messageJumpNotice }}</p>
-      <ReviewConfig v-if="page === 'review-config' && isAdmin" :key="user.id" :account-id="user.id" />
-      <Deployments v-else-if="deploymentSection" :key="`${user.id}-${deploymentSection === 'memos' ? sidebarMember : ''}`" :admin="isAdmin" :section="deploymentSection" :member-id="deploymentSection === 'memos' ? sidebarMember : null" :read-only-memos="isAdmin && sidebarMember !== null && sidebarMember !== user.id" />
-      <ScheduledTasks v-else-if="page === 'scheduled-tasks' && isAdmin" :key="user.id" />
+      <ReviewConfig v-if="page === 'review-config' && can('review-config:view')" :key="user.id" :account-id="user.id" />
+      <Deployments v-else-if="deploymentSection" :key="`${user.id}-${deploymentSection === 'memos' ? sidebarMember : ''}`" :admin="can('deployments-plans:create') || can('deployments-overview:version')" :section="deploymentSection" :member-id="deploymentSection === 'memos' ? sidebarMember : null" :read-only-memos="isAdmin && sidebarMember !== null && sidebarMember !== user.id" />
+      <ScheduledTasks v-else-if="page === 'scheduled-tasks' && can('scheduled-tasks:view')" :key="user.id" />
       <ReviewRecords v-else-if="page === 'review-records'" ref="reviewRecords" :day="reviewDay" :summary-request="summaryRequest" :refresh-key="reviewRefresh" />
       <MemoWall v-else-if="page === 'memos'" :key="user.id" :target="Number(route.query.memo) || undefined"
         :notification-permission="notificationPermission" @enable-notifications="enableNotifications" />
-      <MessageCenter v-else-if="page === 'messages'" :admin="isAdmin" :jump-to-message="jumpToMessage" :refresh-key="messagesRefresh" @change="refreshUnread" />
+      <MessageCenter v-else-if="page === 'messages'" :admin="can('messages:all')" :jump-to-message="jumpToMessage" :refresh-key="messagesRefresh" @change="refreshUnread" />
       <TaskBoard v-else-if="page === 'task-board'" :key="`${user.id}-${sidebarMember}`" :member-id="sidebarMember" :read-only="isAdmin && sidebarMember !== null && sidebarMember !== user.id" :target-task="targetTask" :target-refresh="boardTargetRefresh" />
       <div v-else-if="page === 'work'" :role="futureWork ? 'region' : undefined" :aria-label="futureWork ? '任务计划表' : undefined"
         :class="{ 'plan-list-drop-area': planBoardOpen, 'plan-list-drop-active': planDropActive }"
@@ -985,7 +962,7 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
         <p v-if="workLoading" role="status">正在加载{{ futureWork ? '任务计划' : '任务明细' }}…</p>
         <p v-else-if="workReadonly" class="message">{{ futureWork ? '可提前填写本人下一周的任务计划。' : '仅当前周可编辑任务明细。' }}</p>
         <p v-if="planBoardOpen" class="plan-drop-hint">将看板卡片拖到任务计划表</p>
-        <TaskTable v-if="!workLoading" :key="selectedWeek + ':' + (workMember ?? user.id) + ':' + futureWork" :tasks="workTasks" :categories="categories" work-view :plan="futureWork" :readonly="workReadonly" :delegated="delegatedWork" :busy="mutating" :target-task="futureWork ? null : targetTask" :is-current-week="selectedWeek === currentWorkWeek" @edit="editTask" @duplicate="duplicateTask" @remove="askDelete" @reorder="reorderTasks" @transfer="transferTask" />
+        <TaskTable v-if="!workLoading" :key="selectedWeek + ':' + (workMember ?? user.id) + ':' + futureWork" :tasks="workTasks" :categories="categories" work-view :plan="futureWork" :readonly="workReadonly" :editable="can('work:update') && (!delegatedWork||editableMembers.includes(workMember!))" :deletable="can('work:delete') && (!delegatedWork||deletableMembers.includes(workMember!))" :delegated="delegatedWork" :busy="mutating" :target-task="futureWork ? null : targetTask" :is-current-week="selectedWeek === currentWorkWeek" @edit="editTask" @duplicate="duplicateTask" @remove="askDelete" @reorder="reorderTasks" @transfer="transferTask" />
         <Teleport v-if="planBoardOpen" to="body">
           <PlanTaskBoard :planned-ids="plannedCardIds" :busy="mutating" :dragging="draggedPlanCard !== null"
             @drag="setPlanCardDrag" @add="addPlanCard" @close="closePlanBoard()" />
@@ -1000,47 +977,14 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
         <div v-if="!tabs.length" class="empty">暂无成员记录。</div>
         <TaskTable v-if="activeTab && reportWeekData" :tasks="reportTasks" :plan="futureReport" readonly />
       </div>
-      <section v-else-if="page === 'categories'" class="panel"><p>为自己的任务维护类型；修改或删除后，历史任务名称保持原样。系统内置类型所有人可直接选择。</p><form class="inline-form" @submit.prevent="addCategory"><label>新任务类型<input v-model="newCategory" maxlength="100" required placeholder="例如：产品开发" /></label><button class="primary-button" type="submit">新增类型</button></form><div v-for="category in categories" :key="category.id" class="list-row"><input v-model="categoryDrafts[category.id]" :aria-label="`任务类型 ${category.name}`" maxlength="100" /><button class="mini-button" type="button" @click="renameCategory(category.id)">保存名称</button><button class="mini-button danger" type="button" @click="deleteCategory(category.id)">删除</button></div><div v-if="!categories.length" class="empty">还没有个人任务类型，可在上方新增。</div></section>
+      <section v-else-if="page === 'categories'" class="panel"><p>为自己的任务维护类型；修改或删除后，历史任务名称保持原样。系统内置类型所有人可直接选择。</p><form v-if="can('categories:create')" class="inline-form" @submit.prevent="addCategory" ><label>新任务类型<input v-model="newCategory" maxlength="100" required placeholder="例如：产品开发" /></label><button class="primary-button" type="submit">新增类型</button></form><div v-for="category in categories" :key="category.id" class="list-row"><input v-model="categoryDrafts[category.id]" :disabled="!can('categories:update')"  :aria-label="`任务类型 ${category.name}`" maxlength="100" /><button class="mini-button" type="button" v-if="can('categories:update')" @click="renameCategory(category.id)">保存名称</button><button class="mini-button danger" type="button" v-if="can('categories:delete')" @click="deleteCategory(category.id)">删除</button></div><div v-if="!categories.length" class="empty">还没有个人任务类型，可在上方新增。</div></section>
       <section v-else-if="page === 'meetings'" class="meetings-page">
         <div v-if="targetMeeting" class="section-head"><button class="secondary-button" type="button" @click="searchMeetings">返回会议列表</button></div>
-        <form v-else class="meeting-filters panel" @submit.prevent="searchMeetings"><label>开始日期<input v-model="meetingFilter.date_from" type="date" /></label><label>结束日期<input v-model="meetingFilter.date_to" type="date" /></label><label>会议内容<input v-model="meetingFilter.content" placeholder="模糊搜索" /></label><label>完成状态<select v-model="meetingFilter.status"><option value="">全部</option><option v-for="status in taskStatuses" :key="status" :value="status">{{ status }}</option><option value="未开始">未开始</option></select></label><button class="secondary-button" type="submit">查询</button><button class="primary-button" type="button" @click="openMeeting()">＋ 新增会议记录</button></form><div class="meeting-list"><article v-for="item in visibleMeetings" :key="item.id" class="meeting-card"><div class="meeting-card-head"><div><strong>{{ item.meeting_date }}</strong><span>{{ item.meeting_type }}</span><small class="meeting-person">创建人：{{ item.creator?.display_name || '未知' }}</small><small class="meeting-person">更新人：{{ item.updaters.map(person => person.display_name).join('、') || '暂无' }}</small></div><div class="top-actions"><button class="mini-button" type="button" @click="openMeeting(item)">编辑</button><button class="mini-button danger" type="button" @click="removeMeeting(item)">删除</button></div></div><p class="preline">{{ item.content }}</p><div v-if="item.needs_follow_up" class="meeting-tasks"><strong>跟踪任务</strong><div v-for="task in item.tasks" :key="task.id" class="meeting-task-line"><span class="preline">{{ task.position }}. {{ task.name }}</span>
+        <form v-else class="meeting-filters panel" @submit.prevent="searchMeetings"><label>开始日期<input v-model="meetingFilter.date_from" type="date" /></label><label>结束日期<input v-model="meetingFilter.date_to" type="date" /></label><label>会议内容<input v-model="meetingFilter.content" placeholder="模糊搜索" /></label><label>完成状态<select v-model="meetingFilter.status"><option value="">全部</option><option v-for="status in taskStatuses" :key="status" :value="status">{{ status }}</option><option value="未开始">未开始</option></select></label><button class="secondary-button" type="submit">查询</button><button class="primary-button" type="button" v-if="can('meetings:create')" @click="openMeeting()">＋ 新增会议记录</button></form><div class="meeting-list"><article v-for="item in visibleMeetings" :key="item.id" class="meeting-card"><div class="meeting-card-head"><div><strong>{{ item.meeting_date }}</strong><span>{{ item.meeting_type }}</span><small class="meeting-person">创建人：{{ item.creator?.display_name || '未知' }}</small><small class="meeting-person">更新人：{{ item.updaters.map(person => person.display_name).join('、') || '暂无' }}</small></div><div class="top-actions"><button class="mini-button" type="button" v-if="can('meetings:update')" @click="openMeeting(item)">编辑</button><button class="mini-button danger" type="button" v-if="can('meetings:delete')" @click="removeMeeting(item)">删除</button></div></div><p class="preline">{{ item.content }}</p><div v-if="item.needs_follow_up" class="meeting-tasks"><strong>跟踪任务</strong><div v-for="task in item.tasks" :key="task.id" class="meeting-task-line"><span class="preline">{{ task.position }}. {{ task.name }}</span>
             <span v-if="!task.assignments?.length" class="status-tag" :class="{ completed: task.status === '已完成', pending: !task.status }" :style="progressStyle(task.status)">{{ task.status || '未开始' }}</span>
             <span v-for="assignment in task.assignments" :key="assignment.user_id" class="meeting-person-progress"><span class="meeting-assignee-name">{{ assignment.person?.display_name }}</span><span>:</span><span class="status-tag" :class="{ completed: assignment.status === '已完成', pending: !assignment.status }" :style="progressStyle(assignment.status)">{{ assignment.status || '未开始' }}</span></span></div><p v-if="!item.tasks.length">暂无关联任务</p></div></article><div v-if="!visibleMeetings.length" class="empty">没有符合条件的会议记录。</div></div><div v-if="!targetMeeting" class="meeting-pagination"><span>共 {{ meetings.total }} 条 · 第 {{ meetings.page }} 页</span><button class="mini-button" type="button" :disabled="meetingPage <= 1" @click="turnMeetingPage(-1)">上一页</button><button class="mini-button" type="button" :disabled="meetingPage * meetings.page_size >= meetings.total" @click="turnMeetingPage(1)">下一页</button></div></section>
-      <section v-else-if="page === 'users' && isAdmin" class="panel">
-        <h2>新增用户</h2>
-        <form class="user-create" @submit.prevent="createUser">
-          <label>用户名<input v-model="newUser.username" required pattern="[A-Za-z0-9_.-]+" /></label>
-          <label>显示姓名<input v-model="newUser.display_name" required /></label>
-          <label>初始密码<input v-model="newUser.password" type="password" minlength="6" required /></label>
-          <fieldset class="user-roles">
-            <legend>角色</legend>
-            <label><input v-model="newUser.roles" type="checkbox" value="user" />普通用户</label>
-            <label><input v-model="newUser.roles" type="checkbox" value="admin" />管理员</label>
-          </fieldset>
-          <label>状态<select v-model="newUser.status"><option>正常</option><option>锁定</option></select></label>
-          <button class="primary-button" type="submit">创建用户</button>
-        </form>
-        <h2>现有用户</h2>
-        <div v-for="item in users" :key="item.id" class="user-row">
-          <div class="user-header"><strong>{{ item.username }}</strong><span>{{ item.is_active ? item.status : '已停用' }}</span></div>
-          <div class="user-controls">
-            <label>用户名<input v-model="userDrafts[item.id].username" pattern="[A-Za-z0-9_.-]+" /></label>
-            <label>姓名<input v-model="userDrafts[item.id].display_name" /></label>
-            <fieldset class="user-roles">
-              <legend>角色</legend>
-              <label><input v-model="userDrafts[item.id].roles" type="checkbox" value="user" />普通用户</label>
-              <label><input v-model="userDrafts[item.id].roles" type="checkbox" value="admin" />管理员</label>
-            </fieldset>
-            <label>状态<select v-model="userDrafts[item.id].status"><option>正常</option><option>锁定</option></select></label>
-            <button class="mini-button" type="button" @click="saveUser(item.id)">保存资料</button>
-            <button v-if="!userRoles(item).includes('admin')" class="mini-button danger" type="button" @click="deleteUser(item)">删除用户</button>
-          </div>
-          <form class="inline-form" @submit.prevent="resetPassword(item.id)">
-            <label>重置密码<input v-model="userDrafts[item.id].password" type="password" minlength="6" required placeholder="至少 6 位" /></label>
-            <button class="mini-button" type="submit">设置新密码</button>
-          </form>
-        </div>
-      </section>
+      <SystemManagement v-else-if="systemPages.includes(page)" :key="page" :section="page" :account="user.id" :root="!!user.superuser" :can="can" @refresh="refreshAccess"/>
+      <section v-else-if="page==='no-access'" class="panel">暂无可访问页面，请联系管理员分配角色。</section>
       <section v-else-if="page === 'password'" class="panel narrow"><h2>{{ user.must_change_password ? '首次登录，请修改初始密码' : '修改我的密码' }}</h2><p v-if="user.must_change_password">新密码不能与初始密码相同。修改成功后请重新登录。</p><form class="stack-form" @submit.prevent="changePassword"><label>当前密码<input v-model="passwordForm.old_password" type="password" autocomplete="current-password" required /></label><label>新密码（至少 6 位）<input v-model="passwordForm.new_password" type="password" autocomplete="new-password" minlength="6" required /></label><label>确认新密码<input v-model="passwordForm.confirm_password" type="password" autocomplete="new-password" minlength="6" required /></label><button class="primary-button" type="submit">更新密码</button></form></section>
       </div>
     </main>

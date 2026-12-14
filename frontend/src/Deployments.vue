@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { inject } from 'vue'
+const can = inject<(key:string)=>boolean>('can',()=>false)
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { api } from './api'
@@ -319,7 +321,7 @@ function refreshChecklist() {
     const path = `/deployments/plans/${id}`
     const latest = await api<Detail>(path)
     setDetail(latest, true)
-    if (props.admin && isEditable(latest)) {
+    if (can('deployments-plans:refresh') && isEditable(latest)) {
       setDetail(await api<Detail>(`${path}/checklist/refresh`, 'POST', { revision: latest.revision }), true)
     }
     await loadTab()
@@ -611,12 +613,12 @@ async function saveForm() {
 <template>
   <Teleport v-if="tab !== 'overview'" defer to="#deployment-page-actions">
     <template v-if="tab === 'memos'">
-      <button v-if="!readOnlyMemos" type="button" class="primary-button" :disabled="busy || !configured.length" @click="openForm('memo')">新增备忘</button>
+      <button v-if="!readOnlyMemos && can('deployments-memos:create')"  type="button" class="primary-button" :disabled="busy || !configured.length" @click="openForm('memo')">新增备忘</button>
     </template>
-    <template v-else-if="admin">
-      <button type="button" class="primary-button" :disabled="busy || !configured.length" @click="openForm('plan')">新增发版计划</button>
-      <button v-if="tab === 'plans'" type="button" class="secondary-button" :disabled="busy || !configured.length" @click="openConfig">发版配置</button>
-      <button type="button" class="secondary-button" :disabled="busy || !configured.length" @click="openForm('baseline')">补录部署基线</button>
+    <template v-else>
+      <button type="button" class="primary-button" :disabled="busy || !configured.length" v-if="can('deployments-plans:create')" @click="openForm('plan')">新增发版计划</button>
+      <button v-if="tab === 'plans' && can('deployments-overview:config')" type="button" class="secondary-button" :disabled="busy || !configured.length" @click="openConfig">发版配置</button>
+      <button type="button" class="secondary-button" :disabled="busy || !configured.length" v-if="can('deployments-overview:version')" @click="openForm('baseline')">补录部署基线</button>
     </template>
   </Teleport>
   <section class="panel deployment" :class="{ 'deployment-overview': tab === 'overview' || tab === 'memos' }">
@@ -658,7 +660,7 @@ async function saveForm() {
       <details v-if="pendingProjects.length" class="release-unconfigured">
         <summary>{{ pendingProjects.length }} 个项目待配置</summary>
         <p>{{ pendingProjects.map(item => item.name).join('、') }}</p>
-        <RouterLink v-if="admin" to="/review-config">前往审查配置</RouterLink>
+        <RouterLink v-if="can('review-config:view')" to="/review-config">前往审查配置</RouterLink>
       </details>
     </template>
 
@@ -703,15 +705,15 @@ async function saveForm() {
               </div></td>
               <td>{{ states[row.status] }}</td>
               <td><div class="release-row-actions">
-                <template v-if="admin && isEditable(row)">
-                  <button type="button" class="mini-button release-action-icon" title="修改" aria-label="修改" :disabled="busy" @click="openOperation(row, 'edit')">
+                <template v-if="isEditable(row)">
+                  <button type="button" class="mini-button release-action-icon" title="修改" aria-label="修改" :disabled="busy" v-if="can('deployments-plans:schedule')" @click="openOperation(row, 'edit')">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4-.8L20 7l-4-4L4.8 15z" /></svg>
                   </button>
-                  <button type="button" class="mini-button release-action-icon danger" title="删除" aria-label="删除" :disabled="busy" @click="deletePlan(row)">
+                  <button type="button" class="mini-button release-action-icon danger" title="删除" aria-label="删除" :disabled="busy" v-if="can('deployments-plans:cancel')" @click="deletePlan(row)">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg>
                   </button>
                 </template>
-                <button v-else-if="admin" type="button" class="mini-button release-action-icon" title="修改 GitLab 分支和标签"
+                <button v-else-if="can('deployments-plans:refs')"  type="button" class="mini-button release-action-icon" title="修改 GitLab 分支和标签"
                   aria-label="修改 GitLab 分支和标签" :disabled="busy" @click="openOperation(row, 'history-refs')">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4-.8L20 7l-4-4L4.8 15z" /></svg>
                 </button>
@@ -719,7 +721,7 @@ async function saveForm() {
                   :tabindex="row.checklist_count === 0 ? 0 : undefined">
                   <button type="button" class="mini-button" :disabled="busy || row.checklist_count === 0" @click="openDetail(row.id)">备忘检查</button>
                 </span>
-                <button v-if="admin && isEditable(row)" type="button" class="mini-button release-confirm-button" :disabled="busy || !row.can_confirm"
+                <button v-if="can('deployments-plans:confirm') && isEditable(row)"  type="button" class="mini-button release-confirm-button" :disabled="busy || !row.can_confirm"
                   :title="row.can_confirm ? undefined : '先完成清单中的所有保留项'" @click="openOperation(row, 'result')">确认发版</button>
                 <span v-if="row.status === 'baseline' && !admin" class="release-muted">—</span>
               </div></td>
@@ -773,8 +775,8 @@ async function saveForm() {
                 @click="showMemo(memo, 'progress')">{{ doneCount(memo) }}/{{ memo.targets.length }}</button></td>
               <!-- 备忘附件仍可通过备注详情下载 -->
               <td>
-                <button type="button" class="mini-button" :disabled="readOnlyMemos || busy || !configured.some(p => p.id === memo.project_id && p.network === memo.network)" @click="openForm('memo', memo)">编辑</button>
-                <button type="button" class="mini-button danger" :disabled="readOnlyMemos || busy" @click="deleteMemo(memo)">删除</button>
+                <button type="button" class="mini-button" :disabled="readOnlyMemos || busy || !configured.some(p => p.id === memo.project_id && p.network === memo.network)" v-if="can('deployments-memos:update')" @click="openForm('memo', memo)">编辑</button>
+                <button type="button" class="mini-button danger" :disabled="readOnlyMemos || busy" v-if="can('deployments-memos:delete')" @click="deleteMemo(memo)">删除</button>
               </td>
             </tr>
           </tbody>
@@ -835,7 +837,7 @@ async function saveForm() {
       <div v-if="projectId" :key="repositoryKey" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:12px;align-items:end">
         <GitLabRefPicker v-model="mergeSource" :project-id="projectId" kind="branches" label="开发分支" :disabled="busy" creatable @create="startBranch($event, true)" />
         <GitLabRefPicker v-model="mergeTarget" :project-id="projectId" kind="branches" label="发版分支" :disabled="busy" creatable @create="startBranch($event, false)" />
-        <span title="代码合并方向是从“开发分支”合并到“发版分支”。"><button type="button" class="secondary-button" :disabled="busy || !mergeSource || !mergeTarget || mergeSource.name === mergeTarget.name" @click="mergeBranches">合并</button></span>
+        <span title="代码合并方向是从“开发分支”合并到“发版分支”。"><button type="button" class="secondary-button" :disabled="busy || !mergeSource || !mergeTarget || mergeSource.name === mergeTarget.name" v-if="can('deployments-overview:merge')" @click="mergeBranches">合并</button></span>
       </div>
       <p v-if="repositoryFeedback" role="status">{{ repositoryFeedback }}</p>
       <p v-if="error" role="alert" class="review-error">{{ error }}</p>
@@ -960,16 +962,16 @@ async function saveForm() {
             <strong class="release-check-title">{{ item.title }}</strong>
           </button>
           <div v-if="editable" class="release-check-actions">
-            <button v-if="admin || item.can_complete" type="button" class="mini-button" :disabled="busy || !item.can_complete || !item.dispatched || itemState(item) === 'removed'"
+            <button v-if="can('deployments-plans:complete') && item.can_complete"  type="button" class="mini-button" :disabled="busy || !item.can_complete || !item.dispatched || itemState(item) === 'removed'"
               @click.stop="complete(detail.id, item.id, !item.done)">{{ item.done ? '标记为未完成' : '标记已完成' }}</button>
-            <button v-if="admin" type="button" class="mini-button" :disabled="busy" @click.stop="toggleRemoved(item)">{{ itemState(item) === 'removed' ? '取消移除' : '本次移除' }}</button>
+            <button v-if="can('deployments-plans:checklist')" type="button" class="mini-button" :disabled="busy" @click.stop="toggleRemoved(item)">{{ itemState(item) === 'removed' ? '取消移除' : '本次移除' }}</button>
           </div>
         </article>
       </div>
       <p v-if="error" class="review-error" role="alert">{{ error }}</p>
       <div class="top-actions">
         <button type="button" class="secondary-button" :disabled="busy" @click="refreshChecklist">刷新</button>
-        <button v-if="admin && editable" type="button" class="primary-button" :disabled="busy || (detail.status === 'ready' && !checklistChanged && kept.every(item => item.dispatched))"
+        <button v-if="can('deployments-plans:checklist') && editable"  type="button" class="primary-button" :disabled="busy || (detail.status === 'ready' && !checklistChanged && kept.every(item => item.dispatched))"
           @click="detailAction('/checklist', 'PUT', { revision: detail.revision, removed_ids: removedIds })">确认清单并派发</button>
       </div>
     </section>

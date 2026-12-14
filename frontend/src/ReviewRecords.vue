@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { inject } from 'vue'
+const can = inject<(key:string)=>boolean>('can',()=>false)
 import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from './api'
@@ -364,15 +366,15 @@ function toggleSeverity(level: string) {
     <article v-for="issue in shown" :key="issue.id" class="panel review-panel review-issue">
       <ReviewIssueContent :issue="issue" :project-alias="data?.projects[issue.project_id]" :expanded="expandedIssues.has(issue.id)" collapsible @toggle="toggleIssue(issue.id)">
         <template #controls>
-          <label class="review-card-status">完成状态<select v-model="draft[issue.id].status" aria-label="完成状态" :disabled="!issue.editable || adding === issue.id" @change="flushIssue(issue)">
+          <label class="review-card-status">完成状态<select v-model="draft[issue.id].status" aria-label="完成状态" :disabled="!can('review-records:update') || !issue.editable || adding === issue.id" @change="flushIssue(issue)">
             <option value="">未开始</option><option>忽略</option><option v-for="status in taskStatuses" :key="status">{{ status }}</option>
           </select></label>
         </template>
         <template #actions>
-          <button type="button" class="secondary-button review-issue-add" :disabled="adding !== null || issue.task_added || draft[issue.id].status === '忽略'" @click="addToBoard(issue)">{{ issue.task_added ? '已添加' : '添加到任务看板' }}</button>
+          <button type="button" class="secondary-button review-issue-add" :disabled="adding !== null || issue.task_added || draft[issue.id].status === '忽略'" v-if="can('review-records:task')" @click="addToBoard(issue)">{{ issue.task_added ? '已添加' : '添加到任务看板' }}</button>
         </template>
         <div class="review-issue-notes">
-          <label>备注<textarea v-model="draft[issue.id].notes" aria-label="备注" rows="2" maxlength="5000" :disabled="!issue.editable || adding === issue.id" @input="queueNotes(issue)" @compositionend="queueNotes(issue)" /></label>
+          <label>备注<textarea v-model="draft[issue.id].notes" aria-label="备注" rows="2" maxlength="5000" :disabled="!can('review-records:update') || !issue.editable || adding === issue.id" @input="queueNotes(issue)" @compositionend="queueNotes(issue)" /></label>
           <small v-if="issue.editable" role="status">{{ savingNotes.has(issue.id) ? '正在保存…' : !issueError[issue.id] && hasChanges(issue) ? '等待自动保存…' : issueError[issue.id] ? '' : '备注自动保存' }}</small>
           <div v-if="issueError[issue.id]" class="review-error" role="alert">
             {{ issueError[issue.id] }}

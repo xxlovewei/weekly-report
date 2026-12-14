@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { inject } from 'vue'
+const can = inject<(key:string)=>boolean>('can',()=>false)
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, credentialApi } from './api'
 import GitLabRefPicker from './GitLabRefPicker.vue'
@@ -180,11 +182,11 @@ function removeProject(project: Project) {
         </div>
         <label>已选项目（{{ selected.length }}）<select v-model="right" multiple size="8"><option v-for="item in included" :key="item.id" :value="item.id">{{ item.path_with_namespace }}</option></select></label>
       </div>
-      <button class="primary-button" type="button" :disabled="busy" @click="saveSelection">保存项目选择</button>
+      <button class="primary-button" type="button" :disabled="busy" v-if="can('review-config:update')" @click="saveSelection">保存项目选择</button>
     </div>
   </section>
   <section class="panel review-panel">
-    <div class="review-panel-head"><h2>审查项目</h2><button class="primary-button" type="button" :disabled="busy" @click="openProject()">＋ 手动新增</button></div>
+    <div class="review-panel-head"><h2>审查项目</h2><button class="primary-button" type="button" :disabled="busy" v-if="can('review-config:create')" @click="openProject()">＋ 手动新增</button></div>
     <div v-for="project in projects" :key="project.id" class="review-project">
       <div>
         <strong>{{ project.alias }}</strong><p>{{ project.name }}</p><a :href="project.url" target="_blank" rel="noopener noreferrer">{{ project.url }}</a>
@@ -193,9 +195,9 @@ function removeProject(project: Project) {
         <p>部署配置　{{ project.deployment_level && project.deployment_network ? `${project.deployment_level === 'national' ? '国铁级' : '路局级'} · ${networkLabels[project.deployment_network]}` : '待配置' }}</p>
       </div>
       <div class="top-actions">
-        <button class="mini-button" type="button" :disabled="busy" @click="toggleCommon(project)">{{ project.is_common ? '取消常用' : '设为常用' }}</button>
-        <button class="mini-button" type="button" :disabled="busy" @click="openProject(project)">编辑</button>
-        <button class="mini-button danger" type="button" :disabled="busy" @click="removeProject(project)">删除</button>
+        <button class="mini-button" type="button" :disabled="busy" v-if="can('review-config:update')" @click="toggleCommon(project)">{{ project.is_common ? '取消常用' : '设为常用' }}</button>
+        <button class="mini-button" type="button" :disabled="busy" v-if="can('review-config:update')" @click="openProject(project)">编辑</button>
+        <button class="mini-button danger" type="button" :disabled="busy" v-if="can('review-config:delete')" @click="removeProject(project)">删除</button>
       </div>
     </div>
     <p v-if="!projects.length" class="empty">暂无审查项目</p>

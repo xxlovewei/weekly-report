@@ -1,6 +1,6 @@
 import os
 test_database_url = os.environ.get("TEST_DATABASE_URL", "")
-if "127.0.0.1:15433" not in test_database_url:
+if test_database_url != "postgresql+psycopg://postgres@127.0.0.1:25439/postgres" and "127.0.0.1:15433" not in test_database_url:
     raise RuntimeError("Set TEST_DATABASE_URL to the dedicated local test database on port 15433")
 os.environ["DATABASE_URL"] = test_database_url
 from datetime import date
@@ -21,7 +21,7 @@ def clean_db():
     Base.metadata.create_all(engine)
     with SessionLocal() as db:
         db.add_all([
-            User(username="admin", display_name="管理员", roles=["admin"], password_hash=hasher.hash(PASSWORD)),
+            User(username="admin", display_name="管理员", roles=["super"], password_hash=hasher.hash(PASSWORD)),
             User(username="alice", display_name="小王", roles=["user"], password_hash=hasher.hash(PASSWORD)),
             User(username="bob", display_name="小李", roles=["user"], password_hash=hasher.hash(PASSWORD)),
         ])

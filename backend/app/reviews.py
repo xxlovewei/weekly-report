@@ -1,3 +1,4 @@
+from .access import Access
 import json
 import os
 import secrets
@@ -213,6 +214,10 @@ def list_projects(_=Depends(admin), db: Session = Depends(get_db)):
 
 @router.put("/projects")
 def select_projects(data: ProjectSelection, _=Depends(admin), db: Session = Depends(get_db)):
+    if data.removed_ids:
+        _.access.require("review-config:delete")
+    if data.projects:
+        _.access.require("review-config:create")
     for project in data.projects:
         validate_review_branches(project)
     lock_task_changes(db)
@@ -355,7 +360,7 @@ def ingest_report(data: DailyReport, db: Session = Depends(get_db)):
     unmatched = bool(authors - known)
     coverage_gaps = any(p.error or any(c.status != "complete" for c in p.commits) for p in data.projects)
     for user in users:
-        if user.username.lower() not in authors and not (user.has_role("admin") and (unmatched or coverage_gaps)):
+        if user.username.lower() not in authors and not ((unmatched or coverage_gaps) and Access(db,user).can("review-records:manage")):
             continue
         db.execute(insert(Notification).values(
             user_id=user.id, kind="代码审查", event_key=f"review:{data.report_date}",
@@ -372,7 +377,7 @@ def issue_json(row, names, user, task_owner=None):
         "author_name": names.get(author, row.author or "无名氏"), "mine": author == user.username.lower(),
         "anonymous": author not in names, "title": row.title, "severity": row.severity,
         "status": row.status, "notes": row.notes, "task_added": row.board_task_id is not None,
-        "editable": task_owner is None or task_owner == user.id or user.has_role("admin"),
+        "editable": task_owner is None or task_owner == user.id or user.access.can("review-records:manage"),
     }
 
 
@@ -457,7 +462,7 @@ def edit_issue(issue_id: int, data: IssueEdit, auth=Depends(active_session), db:
     issue = get_issue(db, issue_id)
     task = db.get(Task, issue.task_id) if issue.task_id else None
     owner = issue_task_owner(issue, task)
-    if owner is not None and owner != auth[0].id and not auth[0].has_role("admin"):
+    if owner is not None and owner != auth[0].id and not auth[0].access.can("review-records:manage"):
         raise HTTPException(403, "此问题已关联其他用户的任务")
     changes = data.model_dump(exclude_unset=True)
     status = changes.get("status", issue.status)

@@ -17,7 +17,7 @@ from .deploy_models import DeploymentItem, DeploymentMemo, DeploymentMemoAttachm
 from . import gitlab
 from .gitlab import SHA_PATTERN, gitlab_refs, gitlab_repository
 from .main import Input, active_session, admin, current_work_week, lock_task_changes, week_row
-from .models import BoardTaskDetail, Notification, ReviewProject, Task, TaskPlan, Week
+from .models import User, BoardTaskDetail, Notification, ReviewProject, Task, TaskPlan, Week
 from .reviews import active_projects, get_active_project
 from .task_board import add_inbox_card, attach_detail, board_detail, delete_detail, progress_status, put_at_top, update_detail_status
 
@@ -251,7 +251,7 @@ def plan_json(plan, *, details=False, actor=None):
 
 
 def item_json(item, actor):
-    allowed = actor is not None and (actor.has_role("admin") or actor.id == item.memo.author_id)
+    allowed = actor is not None and (actor.access.can("deployments-plans:manage") or actor.id == item.memo.author_id)
     source_version = item.source_version
     if item.plan.status in OPEN_STATES:
         source_version = item.memo.version.number if item.memo.version else None
@@ -847,7 +847,7 @@ def complete_item(plan_id: int, item_id: int, data: CompletionInput, auth=Depend
     plan = get_plan(db, plan_id)
     item = next((row for row in plan.items if row.id == item_id), None)
     actor = auth[0]
-    if item is None or (not actor.has_role("admin") and item.memo.author_id != actor.id):
+    if item is None or (not actor.access.can("deployments-plans:manage") and item.memo.author_id != actor.id):
         raise HTTPException(404, "可执行的检查项不存在")
     apply_item_completion(db, item, data.done)
     db.commit()
@@ -999,7 +999,7 @@ def list_memos(user_id: int | None = None, project_id: int | None = None, versio
                status: Literal["pending", "done", "all"] = "all", page: int | None = Query(None, ge=1),
                page_size: int = Query(20, ge=1, le=100), auth=Depends(active_session), db: Session = Depends(get_db)):
     owner_id = user_id or auth[0].id
-    if owner_id != auth[0].id and not auth[0].has_role("admin"):
+    if not auth[0].access.allows("deployments-memos:view",db.get(User,owner_id)):
         raise HTTPException(403, "仅管理员可查看其他人的备忘")
     query = (select(DeploymentMemo).outerjoin(DeploymentMemo.version)
              .where(DeploymentMemo.author_id == owner_id, DeploymentMemo.deleted_at.is_(None)))
@@ -1044,6 +1044,8 @@ def set_archive(db, memo, version_id):
 def change_archive(memo_id: int, data: MemoArchive, auth=Depends(active_session), db: Session = Depends(get_db)):
     lock_task_changes(db)
     memo = own_memo(db, memo_id, auth[0])
+    if data.version_id is not None:
+        auth[0].access.require("deployments-memos:archive")
     set_archive(db, memo, data.version_id)
     db.commit()
     return memo_json(db, memo)
@@ -1061,7 +1063,7 @@ def download_memo_attachment(memo_id: int, attachment_id: int, auth=Depends(acti
                              db: Session = Depends(get_db)):
     actor = auth[0]
     memo = db.get(DeploymentMemo, memo_id)
-    if memo is None or memo.deleted_at is not None or (memo.author_id != actor.id and not actor.has_role("admin")):
+    if memo is None or memo.deleted_at is not None or (not actor.access.allows("deployments-memos:view",db.get(User,memo.author_id))):
         raise HTTPException(404, "备忘附件不存在")
     return memo_attachment_response(db, memo.id, attachment_id)
 
@@ -1084,6 +1086,8 @@ def create_memo(data: MemoInput, auth=Depends(active_session), db: Session = Dep
     memo = DeploymentMemo(project_id=project.id, author_id=auth[0].id, title=data.title,
                           notes=data.notes, network=project.deployment_network,
                           targets=[DeploymentMemoTarget(site=site) for site in sites])
+    if data.version_id is not None:
+        auth[0].access.require("deployments-memos:archive")
     set_archive(db, memo, data.version_id)
     update_memo_attachments(memo, data)
     db.add(memo)
@@ -1105,6 +1109,8 @@ def edit_memo(memo_id: int, data: MemoInput, auth=Depends(active_session), db: S
         raise HTTPException(409, "项目的部署网络已变化，请在当前网络下新增备忘")
     if data.attachments or data.remove_attachment_ids:
         update_memo_attachments(memo, data)
+    if data.version_id is not None:
+        auth[0].access.require("deployments-memos:archive")
     set_archive(db, memo, data.version_id)
     memo.title, memo.notes = data.title, data.notes
     # 仅变更机房或附件时，关联表更新也应计入备忘修改时间。

@@ -25,7 +25,7 @@ SHANGHAI = timezone(timedelta(hours=8))
 
 @router.get("/unread")
 def unread_count(auth=Depends(active_session), db: Session = Depends(get_db)):
-    return {"count": count_unread(db, auth[0].id)}
+    return {"count": count_unread(db, auth[0].id) if auth[0].access.can("messages:view") else 0}
 
 
 def count_unread(db, user_id):
@@ -60,6 +60,9 @@ def stream_snapshot(request, user_id, cursor, client_version, legacy_reconnect, 
         if first_connection:
             cursor = db.scalar(select(func.max(Notification.id)).where(Notification.user_id == user.id)) or 0
         release = stream_release(db, user_id, client_version, legacy_reconnect, connected_at)
+        if not user.access.can("messages:view"):
+            return {"count":0,"messages":[],"release":release,"cursor":cursor,
+                    "unread_reminder":task_settings(db,UNREAD_REMINDER).model_dump()}
         new_messages = Notification.id > cursor
         if first_connection:
             # 离线期间到期的未读备忘在重新登录后也能补弹。
@@ -87,7 +90,7 @@ async def notification_stream(request: Request, last_event_id: str = Header(defa
     def authenticate():
         with SessionLocal() as db:
             user, _ = active_session(request, db)
-            return user.id, user.has_role("admin")
+            return user.id, user.access.can("messages:all")
 
     user_id, admin = await run_in_threadpool(authenticate)
     cursor = int(last_event_id) if last_event_id.isascii() and last_event_id.isdigit() and len(last_event_id) < 16 else None
@@ -144,10 +147,11 @@ def list_notifications(
     auth=Depends(active_session), db: Session = Depends(get_db),
 ):
     user = auth[0]
-    if all_users and not user.has_role("admin"):
+    if all_users and not user.access.can("messages:all"):
         raise HTTPException(403, "仅管理员可查看所有人员的消息")
     filters = []
     if all_users:
+        filters.append(Notification.user_id.in_(select(User.id).where(user.access.condition("messages:all"))))
         filters.append(or_(Notification.kind != MEMO_KIND, Notification.user_id == user.id))
     else:
         filters.append(Notification.user_id == user.id)

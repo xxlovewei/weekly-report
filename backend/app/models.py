@@ -2,33 +2,58 @@ from datetime import date, datetime
 from decimal import Decimal
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, ForeignKey, Integer, JSON, Numeric, String, Table, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.ext.hybrid import hybrid_method
+from sqlalchemy import event
+from . import access_schema
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .db import Base
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (
-        CheckConstraint("roles IN ('{user}', '{admin}', '{admin,user}')", name="ck_users_roles"),
-    )
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(120))
     password_hash: Mapped[str] = mapped_column(Text)
-    roles: Mapped[list[str]] = mapped_column(ARRAY(String(16)), server_default="{user}")
+    department: Mapped[str] = mapped_column(Text, server_default="beijing")
+    business_member: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    assignments: Mapped[list["UserRoleLink"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
+
+    @property
+    def roles(self):
+        return sorted(link.role for link in self.assignments)
+
+    @roles.setter
+    def roles(self, values):
+        self.assignments = [UserRoleLink(role=r) for r in values]
+        if self.business_member is None:
+            self.business_member = "user" in values
+
+    def has_role(self, role):
+        return role in self.roles or (role == "admin" and "super" in self.roles)
+
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(16), default="正常", server_default="正常")
     failed_login_times: Mapped[list[float]] = mapped_column(JSON, default=list, server_default="[]")
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
 
-    @hybrid_method
-    def has_role(self, role: str) -> bool:
-        return role in self.roles
+class UserRoleLink(Base):
+    __tablename__ = "user_roles"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(Text, primary_key=True)
 
-    @has_role.expression
-    def has_role(cls, role: str):
-        return cls.roles.contains([role])
+
+# 首装和隔离测试与存量库升级复用同一套授权目录。
+@event.listens_for(Base.metadata, "after_create")
+def install_access(metadata, connection, **kw):
+    if not connection.dialect.has_table(connection, "roles"):
+        access_schema.install(connection)
+
+
+@event.listens_for(Base.metadata, "before_drop")
+def drop_access(metadata, connection, **kw):
+    if connection.dialect.has_table(connection, "roles"):
+        connection.exec_driver_sql(access_schema.DROP)
+
 
 class LoginSession(Base):
     __tablename__ = "login_sessions"

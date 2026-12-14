@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { inject } from 'vue'
+const can = inject<(key:string)=>boolean>('can',()=>false)
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, ApiError } from './api'
 import type { MeetingPerson, Task, TaskPriority } from './types'
@@ -160,17 +162,17 @@ function confirmTransfer() {
   <Teleport to="body">
     <div v-if="action && index >= 0" ref="menu" class="task-context-menu" role="group" aria-label="任务操作"
       @keydown.esc.stop.prevent="close(true)" @pointerleave="hidePriorities" @pointerover="dismissPrioritiesOnOtherAction">
-      <button v-if="!delegated" type="button" :disabled="index === 0" @click="move(0)">置顶</button>
-      <button v-if="!delegated" type="button" :disabled="index === 0" @click="move(index - 1)">上移一行</button>
-      <button v-if="!delegated" type="button" :disabled="index === tasks.length - 1" @click="move(index + 1)">下移一行</button>
-      <button v-if="!delegated" type="button" :disabled="index === tasks.length - 1" @click="move(tasks.length - 1)">置底</button>
+      <button v-if="!delegated && can('work:position')"  type="button" :disabled="index === 0" @click="move(0)">置顶</button>
+      <button v-if="!delegated && can('work:position')"  type="button" :disabled="index === 0" @click="move(index - 1)">上移一行</button>
+      <button v-if="!delegated && can('work:position')"  type="button" :disabled="index === tasks.length - 1" @click="move(index + 1)">下移一行</button>
+      <button v-if="!delegated && can('work:position')"  type="button" :disabled="index === tasks.length - 1" @click="move(tasks.length - 1)">置底</button>
       <button ref="priorityTrigger" type="button" :aria-expanded="choosingPriority"
         @pointerenter="showPriorities()" @click="showPriorities(true)">设置优先级 <span aria-hidden="true">{{ choosingPriority && priorityOpensLeft ? '‹' : '›' }}</span></button>
       <div v-if="choosingPriority" ref="priorityMenu" class="task-context-menu" role="group" aria-label="设置优先级">
         <button v-for="priority in priorities" :key="priority" type="button"
           :aria-pressed="currentPriority === priority" @click="setPriority(priority)">{{ priority }}</button>
       </div>
-      <button v-if="!delegated && isCurrentWeek && !tasks[index]?.deployment_plan_id" type="button" aria-haspopup="dialog" :disabled="tasks[index]?.has_history" :title="tasks[index]?.has_history ? '已有历史周明细，无法转交' : undefined" @click="startTransfer">转交任务</button>
+      <button v-if="can('work:transfer') && !delegated && isCurrentWeek && !tasks[index]?.deployment_plan_id" type="button" aria-haspopup="dialog" :disabled="tasks[index]?.has_history" :title="tasks[index]?.has_history ? '已有历史周明细，无法转交' : undefined" @click="startTransfer">转交任务</button>
     </div>
     <dialog ref="dialog" class="modal task-transfer-dialog" aria-labelledby="task-transfer-title" @close="transferClosed">
       <form @submit.prevent="confirmTransfer">

@@ -94,6 +94,10 @@ def test_roles_migration_preserves_existing_assignments(monkeypatch):
     migration = import_module("migrations.versions.0013_user_roles")
     with engine.begin() as connection:
         monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+        # 先还原至旧角色列，再验证旧版本往返迁移。
+        access = import_module("migrations.versions.0039_access")
+        monkeypatch.setattr(access,"op",migration.op)
+        access.downgrade()
         migration.upgrade()
         migration.downgrade()
         assert dict(connection.execute(text("SELECT username, role FROM users")).tuples().all()) == {

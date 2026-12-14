@@ -6,9 +6,17 @@ from sqlalchemy import select
 # 先加载现有测试夹具，使应用只连接隔离测试库。
 from tests.test_api import clean_db
 from app.db import SessionLocal
+from app.access import Access
 from app.models import Notification, ReleaseRecord, User
 from app.notifications import stream_snapshot
 from app.release_announcement import announce_release
+
+
+def session_with_access(account, db):
+    # 消息推送和真实请求使用相同的即时授权信息。
+    user = db.get(User, account if isinstance(account,int) else account.id)
+    user.access = Access(db, user)
+    return user, None
 
 
 def test_release_announces_only_after_confirmation_and_legacy_delivery_is_idempotent(monkeypatch):
@@ -16,7 +24,7 @@ def test_release_announces_only_after_confirmation_and_legacy_delivery_is_idempo
     with SessionLocal() as db:
         db.add(ReleaseRecord(version="2.3.1", description="更新说明"))
         db.commit()
-    monkeypatch.setattr("app.notifications.active_session", lambda request, db: (request, None))
+    monkeypatch.setattr("app.notifications.active_session", session_with_access)
     with SessionLocal() as db:
         users = db.scalars(select(User).order_by(User.id)).all()
     active, connected, offline = users
@@ -55,7 +63,7 @@ def test_release_desktop_delivery_is_compatible_with_open_old_tabs(monkeypatch):
         db.add_all([ReleaseRecord(version=version, description="更新说明") for version in ("2.4.2", "2.4.3")])
         users = db.scalars(select(User).order_by(User.id)).all()
         old_client, new_client, offline = [user.id for user in users]
-    monkeypatch.setattr("app.notifications.active_session", lambda user_id, db: (db.get(User, user_id), None))
+    monkeypatch.setattr("app.notifications.active_session", session_with_access)
     opened_at = datetime.now(timezone.utc) - timedelta(seconds=1)
 
     def snapshot(user_id, version, cursor=0):

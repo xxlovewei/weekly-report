@@ -201,7 +201,7 @@ def list_cards(user_id: int | None = None, auth=Depends(active_session), db: Ses
     start = main.current_work_week()
     owner_id = user_id or auth[0].id
     owner = db.get(User, owner_id)
-    if owner is None or (owner_id != auth[0].id and (not auth[0].has_role("admin") or owner.is_deleted)):
+    if owner is None or not auth[0].access.allows("task-board:view",owner) or owner.is_deleted:
         raise HTTPException(404, "用户不存在")
     main.apply_due_plans(db, owner_id, start)
     # 同时读取卡片和周明细，本周尚无明细时优先保留最近一次进度。

@@ -24,7 +24,8 @@ COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 COOKIE_PATH = os.getenv("COOKIE_PATH", "/")
 SESSION_LIFETIME = timedelta(days=7)
 LOCKED_MESSAGE = "账号已锁定，请联系管理员。"
-UserRole = Literal["user", "admin"]
+from .access import Access
+UserRole = str
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
@@ -49,6 +50,8 @@ class PasswordInput(Input):
     new_password: str = Field(min_length=6, max_length=128)
 
 class UserCreate(Input):
+    department: str = "beijing"
+    business_member: bool | None = None
     username: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.-]+$")
     display_name: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=6, max_length=128)
@@ -57,6 +60,8 @@ class UserCreate(Input):
     status: Literal["正常", "锁定"] = "正常"
 
 class UserUpdate(Input):
+    department: str | None = None
+    business_member: bool | None = None
     username: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.-]+$")
     display_name: str | None = Field(default=None, min_length=1, max_length=120)
     role: UserRole | None = None
@@ -134,7 +139,7 @@ class MeetingInput(Input):
 def user_json(user: User):
     # 旧客户端仍可读取单角色，权限判断以完整角色列表为准。
     return {"id": user.id, "username": user.username, "display_name": user.display_name,
-            "role": "admin" if user.has_role("admin") else "user", "roles": user.roles,
+            "role": "admin" if user.has_role("admin") else "user", "roles": user.roles, "department": user.department, "business_member": user.business_member,
             "is_active": user.is_active, "status": user.status, "must_change_password": user.must_change_password}
 
 def task_fields_json(task: Task | TaskPlan):
@@ -179,11 +184,12 @@ def active_session(request: Request, db: Session = Depends(get_db)):
         origin = request.headers.get("Origin")
         if origin and urlsplit(origin).netloc != request.headers.get("host"):
             raise HTTPException(403, "请求来源无效")
+    user.access = Access(db,user)
+    user.access.authorize(request)
     return user, row
 
 def admin(auth=Depends(active_session)):
-    if not auth[0].has_role("admin"):
-        raise HTTPException(403, "仅管理员可操作")
+    # 具体操作权限已在 active_session 中按接口验证。
     return auth[0]
 
 def user_management_admin(request: Request, db: Session = Depends(get_db)):
@@ -206,12 +212,16 @@ def current_work_week():
 
 def work_owner(db: Session, actor: User, user_id: int | None):
     if user_id is None or user_id == actor.id:
+        if not actor.access.allows(actor.access.current,actor):
+            raise HTTPException(403,"无权查看此数据")
         return actor.id
-    if not actor.has_role("admin"):
+    if not actor.access.can(actor.access.current):
         raise HTTPException(403, "仅管理员可代管成员任务")
     member = db.get(User, user_id)
-    if member is None or member.is_deleted or not member.has_role("user"):
+    if member is None or member.is_deleted or not member.business_member:
         raise HTTPException(404, "成员不存在")
+    if not actor.access.allows(actor.access.current,member) or not actor.access.allows("work:view",member):
+        raise HTTPException(403, "超出可操作范围")
     return member.id
 
 def writable_week(actor: User, week_start: str):
@@ -219,7 +229,7 @@ def writable_week(actor: User, week_start: str):
     current = current_work_week()
     if start > current:
         raise HTTPException(403, "未来周请填写任务计划")
-    if not actor.has_role("admin") and start != current:
+    if not actor.access.can("work:history") and start != current:
         raise HTTPException(403, "普通用户只能修改当前周的任务明细")
     return start
 
@@ -232,12 +242,15 @@ def self_work_write(user_id: int | None = None, auth=Depends(active_session)):
 def work_context(auth=Depends(active_session), db: Session = Depends(get_db)):
     actor = auth[0]
     members = []
-    if actor.has_role("admin"):
-        users = list(db.scalars(select(User).where(User.has_role("user"), User.is_deleted.is_(False))))
-        if all(user.id != actor.id for user in users):
+    users = []
+    if actor.access.root or actor.access.grants[actor.access.current]-{"@"}:
+        users = list(db.scalars(select(User).where(actor.access.condition(actor.access.current), User.business_member, User.is_deleted.is_(False))))
+        if actor.access.allows(actor.access.current,actor) and all(user.id != actor.id for user in users):
             users.append(actor)
         members = member_tags(users)
-    return {"current_week": current_work_week().isoformat(), "members": members}
+    return {"current_week": current_work_week().isoformat(), "members": members,
+            "editable":[u.id for u in users if actor.access.allows("work:update",u)] if members else [],
+            "deletable":[u.id for u in users if actor.access.allows("work:delete",u)] if members else []}
 
 def week_row(db: Session, user_id: int, start: date, create=False):
     row = db.scalar(select(Week).where(Week.user_id == user_id, Week.start_date == start))
@@ -348,11 +361,11 @@ def login(encrypted: EncryptedCredentials, response: Response, db: Session = Dep
     db.add(LoginSession(token_hash=hashlib.sha256(token.encode()).hexdigest(), user_id=user.id, csrf_token=csrf, expires_at=expiry))
     db.commit()
     response.set_cookie("zhoubao_session", token, httponly=True, secure=COOKIE_SECURE, samesite="lax", max_age=int(SESSION_LIFETIME.total_seconds()), path=COOKIE_PATH)
-    return {"user": user_json(user), "csrf_token": csrf}
+    return {"user": {**user_json(user), **Access(db,user).payload()}, "csrf_token": csrf}
 
 @app.get("/api/auth/me")
 def me(auth=Depends(active_session)):
-    return {"user": user_json(auth[0]), "csrf_token": auth[1].csrf_token}
+    return {"user": {**user_json(auth[0]), **auth[0].access.payload()}, "csrf_token": auth[1].csrf_token}
 
 @app.post("/api/auth/logout")
 def logout(response: Response, auth=Depends(active_session), db: Session = Depends(get_db)):
@@ -376,7 +389,7 @@ def change_password(encrypted: EncryptedCredentials, auth=Depends(active_session
 
 @app.get("/api/users")
 def list_users(_: User = Depends(admin), db: Session = Depends(get_db)):
-    return [user_json(x) for x in db.scalars(select(User).where(User.is_deleted.is_(False)).order_by(User.id)).all()]
+    return [user_json(x) for x in db.scalars(select(User).where(User.is_deleted.is_(False), _.access.condition("users:view")).order_by(User.id)).all()]
 
 @app.post("/api/users", status_code=201)
 def create_user(encrypted: EncryptedCredentials, _: User = Depends(user_management_admin), db: Session = Depends(get_db)):
@@ -387,8 +400,12 @@ def create_user(encrypted: EncryptedCredentials, _: User = Depends(user_manageme
     username = data.username.lower()
     if db.scalar(select(User.id).where(User.username == username)):
         raise HTTPException(409, "用户名已存在")
-    user = User(username=username, display_name=data.display_name, roles=roles, status=data.status, password_hash=hasher.hash(data.password), must_change_password=True)
+    validate_user(db,_,None,dict(roles=roles,department=data.department))
+    user = User(department=data.department,username=username, display_name=data.display_name, roles=roles, status=data.status, password_hash=hasher.hash(data.password), must_change_password=True)
+    if data.business_member is not None:
+        user.business_member=data.business_member
     db.add(user)
+    audit(db,_,"users",username,"create",after=user_json(user))
     try:
         db.commit()
     except IntegrityError:
@@ -396,17 +413,6 @@ def create_user(encrypted: EncryptedCredentials, _: User = Depends(user_manageme
         raise HTTPException(409, "用户名已存在")
     db.refresh(user)
     return user_json(user)
-
-def protect_last_admin(db: Session, user: User, new_roles: list[str], new_active: bool, new_status: str):
-    was_active_admin = user.has_role("admin") and user.is_active and user.status == "正常"
-    stays_active_admin = "admin" in new_roles and new_active and new_status == "正常"
-    if was_active_admin and not stays_active_admin:
-        active_ids = db.scalars(select(User.id).where(
-            User.has_role("admin"), User.is_active.is_(True),
-            User.is_deleted.is_(False), User.status == "正常",
-        ).order_by(User.id).with_for_update()).all()
-        if len(active_ids) <= 1:
-            raise HTTPException(409, "不能停用、锁定或降级最后一位有效管理员")
 
 @app.patch("/api/users/{user_id}")
 def edit_user(user_id: int, data: UserUpdate, _: User = Depends(user_management_admin), db: Session = Depends(get_db)):
@@ -425,8 +431,8 @@ def edit_user(user_id: int, data: UserUpdate, _: User = Depends(user_management_
             values["roles"] = {role}
     if "roles" in values:
         values["roles"] = sorted(values["roles"])
-    new_roles = values.get("roles", user.roles)
-    protect_last_admin(db, user, new_roles, values.get("is_active", user.is_active), values.get("status", user.status))
+    validate_user(db,_,user,values)
+    before=user_json(user)
     if "username" in values:
         values["username"] = values["username"].lower()
         if db.scalar(select(User.id).where(User.username == values["username"], User.id != user_id)):
@@ -435,6 +441,7 @@ def edit_user(user_id: int, data: UserUpdate, _: User = Depends(user_management_
     old_status = user.status
     for key, value in values.items():
         setattr(user, key, value)
+    audit(db,_,"users",user.username,"update",before,user_json(user))
     if old_status == "锁定" and user.status == "正常":
         user.failed_login_times = []
     if not user.is_active or user.roles != old_roles or user.status == "锁定":
@@ -453,6 +460,8 @@ def delete_user(user_id: int, _: User = Depends(user_management_admin), db: Sess
         raise HTTPException(404, "用户不存在")
     if user.has_role("admin"):
         raise HTTPException(403, "请先移除管理员角色，再删除用户")
+    validate_user(db,_,user,{})
+    audit(db,_,"users",user.username,"delete",user_json(user))
     user.is_deleted = True
     db.execute(delete(LoginSession).where(LoginSession.user_id == user.id)); db.commit()
     return {"ok": True}
@@ -463,6 +472,8 @@ def reset_password(user_id: int, encrypted: EncryptedCredentials, _: User = Depe
     user = db.get(User, user_id)
     if not user or user.is_deleted:
         raise HTTPException(404, "用户不存在")
+    validate_user(db,_,user,{})
+    audit(db,_,"users",user.username,"reset")
     user.password_hash = hasher.hash(data.password)
     user.must_change_password = True
     db.execute(delete(LoginSession).where(LoginSession.user_id == user.id)); db.commit()
@@ -532,6 +543,8 @@ def checked_week(db: Session, actor: User, week_start: str, expected: int, user_
     lock_task_changes(db)
     start = writable_week(actor, week_start)
     owner = work_owner(db, actor, user_id)
+    if start < current_work_week() and not actor.access.allows("work:history",db.get(User,owner)):
+        raise HTTPException(403,"无权修改该成员历史周")
     apply_due_plans(db, owner, start)
     row = week_row(db, owner, start, create=True)
     bump(db, row, expected)
@@ -568,7 +581,7 @@ def own_task(db: Session, task_id: int, week_id: int):
 
 def transfer_recipients(sender_id: int):
     return select(User).where(
-        User.id != sender_id, User.has_role("user"), User.is_active.is_(True),
+        User.id != sender_id, User.business_member, User.is_active.is_(True),
         User.is_deleted.is_(False), User.status == "正常",
     )
 
@@ -820,11 +833,11 @@ def carry_over(week_start: str, revision: int, data: CopyInput, idempotency_key:
 @app.get("/api/reports/{week_start}")
 def report_tabs(week_start: str, auth=Depends(active_session), db: Session = Depends(get_db)):
     start = monday(week_start)
-    active = db.scalars(select(User).where(User.is_active.is_(True), User.is_deleted.is_(False), User.has_role("user"))).all()
+    active = db.scalars(select(User).where(User.is_active.is_(True), User.is_deleted.is_(False), User.business_member)).all()
     record_type = TaskPlan if start > current_work_week() else Task
     member_ids = select(Week.user_id).join(record_type).where(Week.start_date == start)
-    inactive = db.scalars(select(User).where((User.is_active.is_(False)) | (User.is_deleted.is_(True)), User.has_role("user"), User.id.in_(member_ids))).all()
-    return member_tags(active + inactive)
+    inactive = db.scalars(select(User).where((User.is_active.is_(False)) | (User.is_deleted.is_(True)), User.business_member, User.id.in_(member_ids))).all()
+    return member_tags([u for u in active + inactive if auth[0].access.allows("reports:view",u) and auth[0].access.allows(auth[0].access.current,u)])
 
 def member_tags(members: list[User]):
     users = sorted(members, key=lambda u: (u.display_name, u.username))
@@ -836,7 +849,7 @@ def member_tags(members: list[User]):
 def report_tasks(week_start: str, user_id: int, auth=Depends(active_session), db: Session = Depends(get_db)):
     start = monday(week_start)
     user = db.get(User, user_id)
-    if not user or not user.has_role("user"):
+    if not user or not user.business_member or not auth[0].access.allows("reports:view",user) or not auth[0].access.allows(auth[0].access.current,user):
         raise HTTPException(404, "用户不存在")
     apply_due_plans(db, user_id, start)
     row = week_row(db, user_id, start)
@@ -874,7 +887,7 @@ def calendar_marks(year: int, month: int, scope: Literal["work", "reports", "rev
     else:
         current = current_work_week()
         query = query.join(User, Week.user_id == User.id).where(
-            User.has_role("user"),
+            User.business_member, auth[0].access.condition("reports:view"),
             ((Week.start_date > current) & has_plans) | ((Week.start_date <= current) & has_tasks),
         )
     return sorted(day.isoformat() for day in db.scalars(query.distinct()).all())
@@ -921,7 +934,7 @@ def remove_assignment(db: Session, card: BoardTask, affected: set[int]):
 
 @app.get("/api/meeting-assignees")
 def meeting_assignees(auth=Depends(active_session), db: Session = Depends(get_db)):
-    users = db.scalars(select(User).where(User.has_role("user"), User.is_deleted.is_(False)).order_by(User.display_name, User.id)).all()
+    users = db.scalars(select(User).where(User.business_member, User.is_deleted.is_(False)).order_by(User.display_name, User.id)).all()
     return [meeting_person_json(user) for user in users]
 
 
@@ -963,7 +976,7 @@ def save_meeting(db: Session, row: Meeting, data: MeetingInput):
             card = existing_cards.get(assignment.user_id)
             if card is None:
                 user = db.get(User, assignment.user_id)
-                if not user or not user.has_role("user") or user.is_deleted:
+                if not user or not user.business_member or user.is_deleted:
                     raise HTTPException(422, "只能指派普通用户")
                 card = add_inbox_card(db, user.id, name=item.name[:200], meeting_task_id=task.id,
                                       assignment_status=assignment.status)
@@ -1103,3 +1116,6 @@ app.include_router(task_board_router)
 app.include_router(task_plans_router)
 app.include_router(deployments_router)
 app.include_router(memos_router)
+
+from .management import router as management_router, validate_user, audit
+app.include_router(management_router)

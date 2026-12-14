@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { inject } from 'vue'
+const can = inject<(key:string)=>boolean>('can',()=>false)
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Animate, App, Box, DragEvent, PointerEvent, Rect, Text } from 'leafer-game'
 import { EditorEvent } from '@leafer-in/editor'
@@ -104,7 +106,7 @@ function syncCards() {
   for (const note of notes.value) {
     let card = cards.get(note.id)
     if (!card) {
-      const box = new Box({ width: WIDTH, height: HEIGHT, fill: 'transparent', editable: true, hitChildren: false, lockRatio: true })
+      const box = new Box({ width: WIDTH, height: HEIGHT, fill: 'transparent', editable: can('memos:layout'), hitChildren: false, lockRatio: true })
       const paper = new Box({ width: WIDTH, height: HEIGHT, cornerRadius: 2,
         shadow: { x: 2, y: 8, blur: 14, color: '#35302035' }, origin: 'center' })
       const rules = Array.from({ length: 5 }, (_, index) =>
@@ -167,6 +169,7 @@ function resizeMemoText() {
 }
 
 function openEditor(note?: Memo) {
+  if(!can(note?'memos:update':'memos:create')) return
   if (busy.value || dialog.value?.open) return
   error.value = ''
   editingId.value = note?.id
@@ -320,6 +323,7 @@ function menuAction(action: 'edit' | 'delete') {
 }
 
 function useHistory(direction: 'undo' | 'redo') {
+  if(!can('memos:undo'))return
   menu.value = undefined
   void request(async () => {
     const wasEmpty = !notes.value.length
@@ -401,8 +405,8 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
     <Teleport defer to="#memo-page-actions">
       <button v-if="notificationPermission === 'default'" class="secondary-button memo-notification-action"
         type="button" @click="$emit('enableNotifications')">开启桌面通知</button>
-      <button class="secondary-button" type="button" :disabled="busy || !notes.length" @click="tidy">一键整理</button>
-      <button class="primary-button" type="button" :disabled="loading || busy" @click="openEditor()">＋ 新建标签</button>
+      <button class="secondary-button" type="button" :disabled="busy || !notes.length" v-if="can('memos:layout')" @click="tidy">一键整理</button>
+      <button class="primary-button" type="button" :disabled="loading || busy" v-if="can('memos:create')" @click="openEditor()">＋ 新建标签</button>
     </Teleport>
     <div class="memo-frame">
       <div ref="board" class="memo-canvas" tabindex="0" aria-label="可缩放和平移的备忘画布" @contextmenu.prevent></div>
@@ -411,8 +415,8 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
       </div>
       <div v-if="menu" ref="menuElement" class="memo-context" role="group" aria-label="便签右键菜单"
         :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @contextmenu.prevent>
-        <button type="button" @click="menuAction('edit')">编辑便签</button>
-        <button type="button" class="memo-context-delete" @click="menuAction('delete')">删除便签</button>
+        <button type="button" v-if="can('memos:update')" @click="menuAction('edit')">编辑便签</button>
+        <button type="button" class="memo-context-delete" v-if="can('memos:delete')" @click="menuAction('delete')">删除便签</button>
       </div>
       <div v-if="loading || !notes.length" class="memo-empty">
         <strong>{{ loading ? '正在加载标签…' : error ? '标签墙加载失败' : '给待办留张纸条' }}</strong>
@@ -429,8 +433,8 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
     <footer class="memo-footer">
       <p>拖动空白处平移 · Ctrl / ⌘ + 滚轮缩放 · 右键操作 · Ctrl / ⌘ + Z / Y 撤销和重做</p>
       <div v-if="selected" class="memo-actions">
-        <button type="button" :disabled="busy" @click="openEditor(selected)">编辑标签</button>
-        <button v-if="due(selected)" class="memo-primary" type="button" :disabled="busy" @click="confirm(selected)">确认提醒</button>
+        <button type="button" :disabled="busy" v-if="can('memos:update')" @click="openEditor(selected)">编辑标签</button>
+        <button v-if="can('memos:confirm') && due(selected)" class="memo-primary" type="button" :disabled="busy" @click="confirm(selected)">确认提醒</button>
       </div>
     </footer>
 
@@ -459,7 +463,7 @@ watch([notes, () => pending.value.map(note => note.id).join(',')], syncCards, { 
         </fieldset>
         <p v-if="error" class="memo-error" role="alert">{{ error }}</p>
         <div class="memo-actions">
-          <button v-if="editingId !== undefined" class="secondary-button danger memo-delete" type="button" :disabled="busy" @click="removeFromEditor">删除标签</button>
+          <button v-if="can('memos:delete') && editingId !== undefined"  class="secondary-button danger memo-delete" type="button" :disabled="busy" @click="removeFromEditor">删除标签</button>
           <button class="secondary-button" type="button" :disabled="busy" @click="dialog?.close()">取消</button>
           <button class="primary-button" type="submit" :disabled="busy || !draft.content.trim()">保存标签</button>
         </div>

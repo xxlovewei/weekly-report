@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { inject } from 'vue'
+const can = inject<(key:string)=>boolean>('can',()=>false)
 import { onMounted, ref } from 'vue'
 import { api } from './api'
 import type { ScheduleSettings } from './types'
@@ -54,15 +56,15 @@ onMounted(load)
     <p v-if="task.key === 'unread-message-reminder'">用户登录并打开系统期间，定时检查消息中心的未读消息并发送提醒。</p>
     <form class="review-form" @submit.prevent="save(task)">
       <label>任务状态
-        <select v-model="task.enabled" :disabled="saving !== null">
+        <select v-model="task.enabled" :disabled="!can('scheduled-tasks:update') || saving !== null" >
           <option :value="true">开启</option>
           <option :value="false">关闭</option>
         </select>
       </label>
       <label>执行间隔（分钟）
-        <input v-model.number="task.interval_minutes" :disabled="saving !== null" type="number" min="1" max="1440" step="1" required />
+        <input v-model.number="task.interval_minutes" :disabled="!can('scheduled-tasks:update') || saving !== null"  type="number" min="1" max="1440" step="1" required />
       </label>
-      <button class="primary-button" type="submit" :disabled="saving !== null">
+      <button class="primary-button" type="submit" :disabled="!can('scheduled-tasks:update') || saving !== null" >
         {{ saving === task.key ? '正在保存…' : '保存设置' }}
       </button>
     </form>

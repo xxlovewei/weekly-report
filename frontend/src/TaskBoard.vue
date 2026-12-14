@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { inject } from 'vue'
+const can = inject<(key:string)=>boolean>('can',()=>false)
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, ApiError, newIdempotencyKey } from './api'
@@ -378,7 +380,7 @@ function open(nextAction: Dialog) {
 function activateCard(event: MouseEvent | KeyboardEvent, card: Card) {
   if (event.target instanceof Element && event.target.closest('button, a, [role="slider"]')) return
   if (card.state === 'inbox') {
-    if (!props.readOnly) open({ kind: 'edit', card })
+    if (!props.readOnly && can('task-board:update')) open({ kind: 'edit', card })
   } else if (!planMode.value) {
     void perform(async () => {
       const memberId = props.memberId
@@ -462,7 +464,7 @@ function requestMove(card: Card, state: State) {
   else void perform(() => move(card, state))
 }
 function canDrag(card: Card) {
-  return !props.readOnly && !busy.value && !card.deployment_archived && !props.planBusy && !props.plannedIds?.has(card.id)
+  return (planMode.value || can('task-board:position') || can('task-board:status')) && !props.readOnly && !busy.value && !card.deployment_archived && !props.planBusy && !props.plannedIds?.has(card.id)
 }
 function startDrag(event: DragEvent, card: Card) {
   if (!canDrag(card) || progressDraft.value || !event.dataTransfer) { event.preventDefault(); return }
@@ -551,11 +553,11 @@ function drop(event: DragEvent, state: State) {
       @dragover="dragOver($event, column.state)" @drop="drop($event, column.state)">
       <header class="board-heading">
         <h2>{{ column.name }}</h2>
-        <button v-if="planMode && column.state === 'inbox'" type="button" class="icon-btn" aria-label="添加任务" aria-haspopup="dialog"
+        <button v-if="planMode && can('task-board:create') && column.state === 'inbox'" type="button" class="icon-btn" aria-label="添加任务" aria-haspopup="dialog"
           :disabled="busy || planBusy" @click="open({ kind: 'edit' })">＋</button>
-        <button v-else-if="column.state === 'inbox' && !readOnly" type="button" class="primary-button"
+        <button v-else-if="column.state === 'inbox' && can('task-board:create') && !readOnly" type="button" class="primary-button"
           :disabled="busy" @click="open({ kind: 'edit' })">＋ 添加任务</button>
-        <button v-else-if="!planMode && !readOnly && column.state === 'in_progress'" type="button" class="secondary-button"
+        <button v-else-if="!planMode && !readOnly && can('work:create') && column.state === 'in_progress'" type="button" class="secondary-button"
           :disabled="busy || !canContinue" @click="continueThisWeek()">添加到本周工作</button>
       </header>
       <div class="board-card-list">
@@ -607,28 +609,28 @@ function drop(event: DragEvent, state: State) {
                   @click="canDrag(card) && emit('add-plan', card.id)">{{ plannedIds?.has(card.id) ? '已加入' : '加入计划' }}</button>
               </div>
               <div v-else-if="!readOnly && (card.state === 'in_progress' || (card.state === 'inbox' && !card.deployment_plan_id))" class="board-card-actions">
-                <button v-if="card.state === 'in_progress'" type="button" class="mini-button"
+                <button v-if="can('work:create') && card.state === 'in_progress'"  type="button" class="mini-button"
                   :disabled="busy || card.has_current_detail" :title="card.has_current_detail ? '已加入本周工作' : '添加到本周工作'"
                   @click.stop="continueThisWeek(card.id)" @dblclick.stop>{{ card.has_current_detail ? '已加入' : '加入本周' }}</button>
-                <button v-if="!card.deployment_plan_id" type="button" class="icon-btn" aria-label="转交任务" aria-haspopup="dialog"
+                <button v-if="can('task-board:transfer') && !card.deployment_plan_id" type="button" class="icon-btn" aria-label="转交任务" aria-haspopup="dialog"
                   :disabled="busy || card.has_other_details" :title="card.has_other_details ? '已有历史周明细，无法转交' : '转交任务'"
                   @click="open({ kind: 'transfer', card })">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 15-3-7-8-3zM11 13l10-8" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
-                <button v-if="card.state === 'inbox'" type="button" class="icon-btn" aria-label="复制任务" :disabled="busy || card.has_other_details"
+                <button v-if="can('task-board:duplicate') && card.state === 'inbox'" type="button" class="icon-btn" aria-label="复制任务" :disabled="busy || card.has_other_details"
                   :title="card.has_other_details ? '已关联其他周的任务明细' : '复制任务'" @click="duplicate(card)">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 8V4H4v12h4"/></svg>
                 </button>
-                <button v-if="card.state === 'inbox'" type="button" class="icon-btn" aria-label="修改任务" :disabled="busy"
+                <button v-if="can('task-board:update') && card.state === 'inbox'" type="button" class="icon-btn" aria-label="修改任务" :disabled="busy"
                   :title="card.has_other_details ? '修改备注' : '修改任务'" @click="open({ kind: 'edit', card })">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 20 4-1 12-12-3-3L5 16zM14 7l3 3"/></svg>
                 </button>
-                <button v-if="card.state === 'inbox'" type="button" class="icon-btn danger" aria-label="删除任务" :disabled="busy || card.has_other_details || !!card.meeting_id"
+                <button v-if="can('task-board:delete') && card.state === 'inbox'" type="button" class="icon-btn danger" aria-label="删除任务" :disabled="busy || card.has_other_details || !!card.meeting_id"
                   :title="card.meeting_id ? '会议指派任务，请在会议记录中取消指派' : card.has_other_details ? '已关联其他周的任务明细' : '删除任务'" @click="open({ kind: 'remove', card })">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 14h10l1-14M10 10v6m4-6v6"/></svg>
                 </button>
               </div>
-              <span v-if="card.state === 'done' || ((planMode || readOnly) && card.state === 'in_progress')" class="board-charge-value" role="meter" aria-label="完成状态"
+              <span v-if="card.state === 'done' || ((planMode || readOnly || !can('task-board:progress')) && card.state === 'in_progress')" class="board-charge-value" role="meter" aria-label="完成状态"
                 aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Number.parseInt(chargeValue(card))">{{ chargeValue(card) }}</span>
               <template v-else-if="card.state === 'in_progress'">
                 <span class="board-charge-value" aria-hidden="true">{{ chargeValue(card) }}</span>
