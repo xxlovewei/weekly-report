@@ -73,6 +73,8 @@ class TargetsInput(Input):
 
 
 class PlansInput(TargetsInput):
+    version_id: int | None = None
+    version: VersionInput | None = None
     ensure_tag: bool = False
     scheduled_at: AwareDatetime
     upgrade_content: str = ""
@@ -236,7 +238,7 @@ def checklist_complete(plan):
 
 
 def plan_version_json(plan):
-    return {**version_json(plan.version), **(plan.version_refs or {})}
+    return {**(version_json(plan.version) or {}), **(plan.version_refs or {})}
 
 
 def plan_json(plan, *, details=False, actor=None):
@@ -422,7 +424,7 @@ def commit_messages(project_id: int, data: CommitMessagesInput, _=Depends(admin)
     return {"messages": gitlab_commit_messages(project, sha, previous_sha)}
 
 
-def save_version(db, project_id, data):
+def register_version(db, project_id, data, *, created_with_plan=False):
     project = get_active_project(db, project_id)
     checked_sites(project, None)
     mapping = (project.gitlab_url, project.gitlab_id, project.url)
@@ -435,8 +437,14 @@ def save_version(db, project_id, data):
     existing = versions(db, project_id)
     if existing and version_key(data.number) <= version_key(existing[0].number):
         raise HTTPException(409, f"新版本号必须高于已有最高版本 {existing[0].number}")
-    row = DeploymentVersion(project_id=project_id, number=data.number, **refs)
+    row = DeploymentVersion(project_id=project_id, number=data.number, created_with_plan=created_with_plan, **refs)
     db.add(row)
+    db.flush()
+    return row
+
+
+def save_version(db, project_id, data):
+    row = register_version(db, project_id, data)
     db.commit()
     return version_json(row)
 
@@ -451,10 +459,11 @@ def add_baseline_version(project_id: int, data: VersionInput, _=Depends(admin), 
     return save_version(db, project_id, data)
 
 
-def checked_targets(db, data):
+def checked_targets(db, data, version=None):
     project = get_active_project(db, data.project_id)
     sites = checked_sites(project, data.sites)
-    version = db.get(DeploymentVersion, data.version_id)
+    if version is None:
+        version = db.get(DeploymentVersion, data.version_id)
     if version is None or version.project_id != project.id:
         raise HTTPException(422, "请选择该项目的有效版本")
     return project, sites, version
@@ -515,9 +524,18 @@ def append_candidates(plan, candidates, seen):
 
 
 @router.post("/plans", status_code=201)
-def create_plans(data: PlansInput, _=Depends(admin), db: Session = Depends(get_db)):
-    lock_task_changes(db)
-    project, sites, version = checked_targets(db, data)
+def create_plans(data: PlansInput, actor=Depends(admin), db: Session = Depends(get_db)):
+    if (data.version is None) == (data.version_id is None):
+        raise HTTPException(422, "请选择已有版本或登记新版本")
+    # 新版本与所有机房计划共用事务，任一校验失败一起回滚。
+    version = None
+    if data.version is not None:
+        if not actor.access.can("deployments-overview:version"):
+            raise HTTPException(403, "没有登记版本的权限")
+        version = register_version(db, data.project_id, data.version, created_with_plan=True)
+    else:
+        lock_task_changes(db)
+    project, sites, version = checked_targets(db, data, version)
     rows = []
     for site in sites:
         if db.scalar(target_plans(project, site).where(DeploymentPlan.status.in_(OPEN_STATES)).limit(1)):
@@ -900,12 +918,32 @@ def record_result(db, plan_id, revision, result, actual_at, actor):
     return plan_json(plan, details=True, actor=actor)
 
 
+def cleanup_cancelled_version(db, version):
+    # 旧数据和单独登记的版本没有计划创建标记，一律保留。
+    if not version.created_with_plan:
+        return
+    db.flush()
+    plans = db.scalars(select(DeploymentPlan).where(DeploymentPlan.version_id == version.id)).all()
+    if any(p.status != "cancelled" or p.deployed_at or p.rolled_back_at for p in plans):
+        return
+    if db.scalar(select(DeploymentPlan.id).where(DeploymentPlan.from_version_id == version.id).limit(1)):
+        return
+    if db.scalar(select(DeploymentMemo.id).where(DeploymentMemo.version_id == version.id).limit(1)):
+        return
+    # 保留取消记录及各自的 GitLab 引用快照，不操作远程标签。
+    for row in plans:
+        row.version_refs = plan_version_json(row)
+        row.version = None
+    db.delete(version)
+
+
 @router.post("/plans/{plan_id}/cancel")
 def cancel_plan(plan_id: int, data: RevisionInput, actor=Depends(admin), db: Session = Depends(get_db)):
     plan = editable_plan(db, plan_id, data.revision)
     for item in plan.items:
         withdraw_item(db, item, delete_linked_tasks=True)
     plan.status = "cancelled"
+    cleanup_cancelled_version(db, plan.version)
     plan.revision += 1
     db.commit()
     return plan_json(plan, details=True, actor=actor)

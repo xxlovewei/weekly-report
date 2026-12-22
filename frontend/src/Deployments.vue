@@ -391,7 +391,7 @@ function saveOperation() {
   })
 }
 function deletePlan(plan: Plan) {
-  if (!window.confirm(`删除${siteName(plan.site)}的发版计划？已派发的检查任务会收回。`)) return
+  if (!window.confirm(`删除${siteName(plan.site)}的发版计划？已派发的检查任务会收回。随计划登记且未发布、无其他引用的版本将一并清理，GitLab 标签保留。`)) return
   void run(async () => {
     await api(`/deployments/plans/${plan.id}/cancel`, 'POST', { revision: plan.revision })
     await loadTab()
@@ -592,14 +592,15 @@ async function saveForm() {
       feedback.value = '备忘已保存'
     } else {
       const baseline = mode.value === 'baseline'
-      if (newVersion.value) {
-        const saved = await api<Version>(`/deployments/projects/${projectId.value}/${baseline ? 'baseline-versions' : 'versions'}`,
+      if (baseline && newVersion.value) {
+        const saved = await api<Version>(`/deployments/projects/${projectId.value}/baseline-versions`,
           'POST', newVersionPayload())
         versions.value.unshift(saved); versionId.value = saved.id; newVersion.value = false
       }
-      if (!versionId.value) throw new Error('请选择版本')
+      if (!newVersion.value && !versionId.value) throw new Error('请选择版本')
+      const selection = newVersion.value ? { version: newVersionPayload() } : { version_id: versionId.value }
       const rows = await api<Plan[]>(`/deployments/${baseline ? 'baselines' : 'plans'}`, 'POST', {
-        ...payload, version_id: versionId.value, ...(baseline ? { deployed_at: datePayload(timestamp.value) }
+        ...payload, ...selection, ...(baseline ? { deployed_at: datePayload(timestamp.value) }
           : { ensure_tag: true, scheduled_at: datePayload(timestamp.value), upgrade_content: upgradeContent.value }),
       })
       await showSection('plans', baseline ? { history: 'true', project_id: projectId.value } : undefined)

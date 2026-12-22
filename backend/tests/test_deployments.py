@@ -649,3 +649,37 @@ def test_gitlab_refs_are_queried_validated_and_saved(monkeypatch):
         assert calls[-1].full_url.endswith("/tags/prod%2F1.2.3")
         assert calls[-1].get_header("Private-token") == "test-only"
     assert operator.get(f"{path}/versions").json()[0] == saved
+
+
+def test_cleanup_inline_version(gitlab_main):
+    admin = client("admin")
+    project = project_for(admin)
+    url = f"{ROOT}/projects/{project}/versions"
+    body = {"project_id": project, "sites": ["beijing", "shanghai"],
+            "scheduled_at": "2026-01-01T08:00:00+08:00", "version": {"number": "1.0.0", "branch": "main"}}
+    first, last = admin.post(f"{ROOT}/plans", json=body).json()
+    # 重复机房导致整个事务回滚，不占用更高版本号。
+    assert admin.post(f"{ROOT}/plans", json={**body, "version": {"number": "1.0.1", "branch": "main"}}).status_code == 409
+    for row in (first, last):
+        assert [v["number"] for v in admin.get(url).json()] == ["1.0.0"]
+        path = f"{ROOT}/plans/{row['id']}"
+        assert admin.post(path + "/cancel", json={"revision": row["revision"]}).status_code == 200
+    assert admin.get(url).json() == []
+    assert admin.get(path).json()["version"]["number"] == "1.0.0"
+    assert admin.post(f"{ROOT}/plans", json=body).status_code == 201
+
+
+def test_cancel_keeps_existing_and_archived_versions(gitlab_main):
+    admin = client("admin")
+    project = project_for(admin)
+    old = version_for(admin, project, "1.0.0")
+    plan, = create_plan(admin, project, old, "beijing")
+    def cancel(row):
+        assert admin.post(f"{ROOT}/plans/{row['id']}/cancel", json={"revision": row["revision"]}).status_code == 200
+    cancel(plan)
+    body = {"project_id": project, "sites": ["beijing"]}
+    row, = admin.post(f"{ROOT}/plans", json={**body, "scheduled_at": "2026-01-01T08:00:00+08:00",
+                                            "version": {"number": "1.0.1", "branch": "main"}}).json()
+    assert admin.post(f"{ROOT}/memos", json={**body, "title": "留档", "version_id": row["version"]["id"]}).status_code == 201
+    cancel(row)
+    assert [v["number"] for v in admin.get(f"{ROOT}/projects/{project}/versions").json()] == ["1.0.1", "1.0.0"]
