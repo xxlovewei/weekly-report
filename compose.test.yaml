@@ -1,6 +1,16 @@
 services:
+  web:
+    # 固定本地验收入口，避免重建时继承开发环境端口。
+    ports: !override
+      - "127.0.0.1:18081:80"
   api:
+    # 仅向测试 API 挂载本机密钥，未配置时沿用原有凭据。
+    volumes:
+      - ./.gitlab-test-secrets:/run/zhoubao-gitlab:ro
     environment:
+      DEPLOYMENT_GITLAB_TOKEN_KEY_FILE: ${TEST_GITLAB_KEY_FILE:-}
+      DEPLOYMENT_GITLAB_TOKENS: ${TEST_GITLAB_READ_CIPHER:-${DEPLOYMENT_GITLAB_TOKENS:-}}
+      DEPLOYMENT_GITLAB_WRITE_TOKENS: ${TEST_GITLAB_WRITE_CIPHER:-${DEPLOYMENT_GITLAB_WRITE_TOKENS:-}}
       DEPLOYMENT_GITLAB_READ_RELAY: ${TEST_DEPLOYMENT_GITLAB_READ_RELAY:-}
       DEPLOYMENT_GITLAB_WRITE_RELAY: ${TEST_DEPLOYMENT_GITLAB_WRITE_RELAY:-}
   db:
