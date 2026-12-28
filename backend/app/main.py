@@ -671,6 +671,8 @@ def edit_task(week_start: str, task_id: int, revision: int, data: TaskPatch, use
         ensure_no_task_history(db, row, card, current, "修改任务名称")
         if task.meeting_task and len(task.meeting_task.assignments) > 1:
             raise HTTPException(409, "多人会议任务的名称请在会议记录中修改")
+    if values.get("category_name", task.category_name) != task.category_name:
+        ensure_no_task_history(db, row, card, current, "修改任务类型")
     for key, value in values.items():
         setattr(task, key, value)
     if renamed and task.meeting_task:
@@ -703,7 +705,8 @@ def remove_task(week_start: str, task_id: int, revision: int, user_id: int | Non
     card = linked_card(db, task_id)
     if card and card.deployment_item:
         raise HTTPException(403, "请在发版管理中维护此检查项")
-    ensure_no_task_history(db, row, card, current_work_week(), "删除")
+    if row.start_date < current_work_week():
+        raise HTTPException(409, "只能在当前周删除任务明细")
     if card:
         card.revision += 1
     delete_detail(db, task)

@@ -230,7 +230,7 @@ def test_board_notes_follow_task_and_sync_with_current_detail(monkeypatch):
     assert alice.get(week).json()["tasks"][0]["notes"] == "明细补充"
 
 
-def test_week_history_locks_rename_and_delete_but_allows_progress_and_copy(monkeypatch):
+def test_week_history_locks_name_and_type_and_allows_current_week_delete(monkeypatch):
     alice, admin = client("alice"), client("admin")
     previous = current_week()
     week = f"/api/weeks/{previous}"
@@ -261,7 +261,7 @@ def test_week_history_locks_rename_and_delete_but_allows_progress_and_copy(monke
     assert repeated == {**resumed, "no_source": True}
     path = f"{current_path}/tasks/{detail['id']}"
     assert mutate(alice, "PATCH", path, resumed["revision"], {"task_group": "禁止改名"}).status_code == 409
-    assert mutate(alice, "DELETE", path, resumed["revision"]).status_code == 409
+    assert mutate(alice, "PATCH", path, resumed["revision"], {"category_name": "开发相关"}).status_code == 409
     assert mutate(alice, "POST", f"{path}/transfer", resumed["revision"], {"user_id": 3}).status_code == 409
     revision = alice.get(week).json()["revision"]
     assert admin.delete(f"{week}/tasks/{original['id']}?revision={revision}&user_id=2").status_code == 409
@@ -273,6 +273,10 @@ def test_week_history_locks_rename_and_delete_but_allows_progress_and_copy(monke
     copied = mutate(alice, "POST", f"{path}/duplicate", edited["revision"]).json()
     duplicate = copied["tasks"][-1]
     assert not duplicate["has_history"] and duplicate["board_task_id"] != original["board_task_id"]
+    assert alice.get(week).json()["tasks"][0]["status"] == "40%"
+    deleted = mutate(alice, "DELETE", path, copied["revision"])
+    assert deleted.status_code == 200
+    assert detail["id"] not in [task["id"] for task in deleted.json()["tasks"]]
     assert alice.get(week).json()["tasks"][0]["status"] == "40%"
 
 
