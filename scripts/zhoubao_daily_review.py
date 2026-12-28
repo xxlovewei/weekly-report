@@ -258,6 +258,7 @@ def failure_reason(item):
     # 网关原始报错可能包含请求正文或凭据，日报只发送已知类别。
     error = f"{item.get('classification', '')} {item.get('reason', '')}".lower()
     for pattern, label in (
+        ("truncated_comment", "审查意见正文残缺，已跳过无效意见"),
         ("compression", "上下文压缩超过阈值"),
         ("timeout|timed out|deadline", "审查或模型请求超时"),
         ("429|rate.limit", "模型请求被限流"),
@@ -275,6 +276,32 @@ def failure_reason(item):
 
 def coverage(raw):
     return (raw.get("manifest") or {}).get("coverage") or {}
+
+
+def validate_comments(raw):
+    # 工具调用失败时 OCR 仍可能返回 complete，并把残缺的短句当作意见。
+    # 只修正内存中的结果，磁盘原件保留供排查。
+    failures = (raw.get("tool_calls") or {}).get("failure_by_tool") or {}
+    if not failures.get("code_comment"):
+        return
+    valid, invalid = [], set()
+    for comment in raw.get("comments") or []:
+        body = (comment.get("content") or "").strip()
+        if not body or (not comment.get("category") and not comment.get("severity")
+                        and not REVIEW_FIELDS.search(body) and len(body) < 40):
+            invalid.add(comment.get("path") or "")
+        else:
+            valid.append(comment)
+    if not invalid:
+        return
+    data = coverage(raw)
+    failed = list(data.get("failed") or [])
+    seen = {item.get("path") for item in failed}
+    failed.extend({"path": path, "classification": "truncated_comment"} for path in sorted(invalid - seen))
+    raw["manifest"] = {**(raw.get("manifest") or {}), "coverage": {**data, "failed": failed}}
+    raw.update(comments=valid, status="partial" if valid or len(failed) < len(data.get("selected") or []) else "failed")
+    # 此类会话已被 OCR 标为完成，恢复原会话只会复用损坏的结果。
+    raw.pop("session_id", None)
 
 
 def attempt_summary(raw):
@@ -324,7 +351,10 @@ def review_commit(ocr, repo, sha, folder, env, review_env, background, timeout, 
         output = folder / f"{number}.json"
         try:
             try:
-                process([*command, "--output", str(output)], repo, review_env, min(900, remaining))
+                # 多组串行排队可能超过首轮 15 分钟。仅进程超时后的补审放宽上限，
+                # 避免以完全相同的时限重跑大提交，仍服从日报剩余预算。
+                limit = 1500 if number == 2 and attempts[0]["error"] == "OCR 进程超时" else 900
+                process([*command, "--output", str(output)], repo, review_env, min(limit, remaining))
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 # 部分完成时 CLI 也会返回非零退出码，优先解析原始结果。
                 if not output.is_file():
@@ -336,6 +366,7 @@ def review_commit(ocr, repo, sha, folder, env, review_env, background, timeout, 
             error = "OCR 进程超时" if isinstance(exc, subprocess.TimeoutExpired) else "OCR 未返回有效结果"
             raw = {"status": "failed", "_error": error}
             (folder / f"{number}.error.json").write_text(json.dumps(raw), encoding="utf-8")
+        validate_comments(raw)
         info = attempt_summary(raw)
         attempts.append(info)
         # 恢复会话会复用已完成项。补审进程异常时保留首轮有效意见。
