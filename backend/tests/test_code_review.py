@@ -88,6 +88,7 @@ def test_daily_report_is_retry_safe_and_syncs_issue_status_with_weekly_task(monk
     worker_headers = {"Authorization": "Bearer local-test-worker-token"}
     assert admin.get(f"{worker}/projects").status_code == 401
     assert admin.get(f"{worker}/projects", headers=worker_headers).json()["projects"] == [project]
+    assert admin.get(f"{worker}/projects", headers=worker_headers).json()["ocr_attempts"] is True
 
     project_id = project["id"]
     issue = {"project_id": project_id, "fingerprint": "a" * 64, "author": "alice", "title": "检查空值",
@@ -97,6 +98,11 @@ def test_daily_report_is_retry_safe_and_syncs_issue_status_with_weekly_task(monk
             "issues": [issue, {**issue, "fingerprint": "b" * 64, "author": "unknown", "severity": "低危"},
                        {**issue, "fingerprint": "c" * 64, "severity": "低危"},
                        {**issue, "fingerprint": "d" * 64, "severity": "低危"}]}
+    attempts = [{"status": "partial", "elapsed": "2m", "selected": 2, "failed": 1, "error": "",
+                 "files": [{"path": "src/test.py", "reason": "任务被取消"}]},
+                {"status": "complete", "elapsed": "1m", "selected": 2, "failed": 0, "files": [], "error": ""}]
+    data["projects"][0]["commits"] = [{"sha": "abcd", "author": "alice", "title": "测试",
+                                       "status": "complete", "ocr_attempts": attempts}]
     assert admin.post(f"{worker}/reports", json=data, headers=worker_headers).status_code == 200
     day = "/api/reviews/days/2026-11-12"
     marks = "/api/calendar/marks?year=2026&scope=review-records"
@@ -110,6 +116,7 @@ def test_daily_report_is_retry_safe_and_syncs_issue_status_with_weekly_task(monk
     assert alice.get(f"{marks}&month=10&include_issue_counts=true").json() == []
     daily = alice.get(day).json()
     assert daily["summary"]["model"] == "model"
+    assert daily["summary"]["projects"][0]["commits"][0]["ocr_attempts"] == attempts
     mine, unknown, completed, ignored = daily["issues"]
     assert mine["mine"] and mine["author_name"] == "小王" and unknown["anonymous"]
     issue_path = f"/api/reviews/issues/{mine['id']}"

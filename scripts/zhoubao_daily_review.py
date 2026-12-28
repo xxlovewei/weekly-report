@@ -254,20 +254,143 @@ def finding(project_id, day, commit, comment, occurrence, *, author=None):
     }
 
 
-def review_commit(ocr, repo, sha, output, env, review_env, background, timeout, first_parent=None):
-    output.unlink(missing_ok=True)
+def failure_reason(item):
+    # 网关原始报错可能包含请求正文或凭据，日报只发送已知类别。
+    error = f"{item.get('classification', '')} {item.get('reason', '')}".lower()
+    for pattern, label in (
+        ("compression", "上下文压缩超过阈值"),
+        ("timeout|timed out|deadline", "审查或模型请求超时"),
+        ("429|rate.limit", "模型请求被限流"),
+        ("context.length|context.window|too many tokens", "上下文超出模型限制"),
+        ("budget", "审查预算耗尽"),
+        ("cancel", "任务被取消"),
+        ("401|403|unauthorized", "模型鉴权失败"),
+        ("provider|gateway|connection|network|50[0234]", "模型服务或连接异常"),
+        ("parse|invalid json", "模型结果解析失败"),
+    ):
+        if re.search(pattern, error):
+            return label
+    return "OCR 未提供可识别的失败原因"
+
+
+def coverage(raw):
+    return (raw.get("manifest") or {}).get("coverage") or {}
+
+
+def attempt_summary(raw):
+    data = coverage(raw)
+    failed = data.get("failed") or []
+    match = re.search(r"(\d+) of (\d+) selected item\(s\) failed", raw.get("message") or "")
+    return {
+        "status": raw.get("status") or "failed",
+        "elapsed": ((raw.get("summary") or {}).get("elapsed") or "")[:80],
+        "failed": len(failed) or (int(match[1]) if match else 0),
+        "selected": len(data.get("selected") or []) or (int(match[2]) if match else 0),
+        "error": raw.get("_error", ""),
+        "files": [{"path": (item.get("path") or "")[:4000], "reason": failure_reason(item)}
+                  for item in failed],
+    }
+
+
+def review_commit(ocr, repo, sha, folder, env, review_env, background, timeout, first_parent=None):
+    deadline = time.monotonic() + timeout
+    folder.mkdir(parents=True, exist_ok=False)
     process(["git", "checkout", "--quiet", "--detach", "--force", sha], repo, env, min(90, timeout))
     # 合并审查以目标分支的合并前版本为基准，覆盖从源分支合入的变更。
     revision = ["--from", first_parent, "--to", sha] if first_parent else ["--commit", sha]
-    try:
-        process([ocr, "review", "--repo", str(repo), *revision, "--format", "json", "--audience", "agent",
-                 "--background-file", str(background),
-                 "--effort", "low", "--max-tokens", "40000", "--timeout", "6", "--output", str(output)],
-                repo, review_env, timeout)
-    except subprocess.CalledProcessError:
-        if not output.is_file():
-            raise
-    return json.loads(output.read_text(encoding="utf-8-sig"))
+    command = [ocr, "review", "--repo", str(repo), *revision, "--format", "json", "--audience", "agent",
+               "--background-file", str(background), "--effort", "low", "--max-tokens", "40000",
+               "--timeout", "12", "--concurrency", "4"]
+    attempts = []
+    best = None
+    for number in (1, 2):
+        remaining = int(deadline - time.monotonic())
+        if number == 2 and remaining < 30:
+            best["_retry_skipped"] = "日报剩余时间不足，未补审"
+            break
+        output = folder / f"{number}.json"
+        try:
+            try:
+                process([*command, "--output", str(output)], repo, review_env, min(900, remaining))
+            except subprocess.CalledProcessError:
+                # 部分完成时 CLI 也会返回非零退出码，优先解析原始结果。
+                if not output.is_file():
+                    raise
+            raw = json.loads(output.read_text(encoding="utf-8-sig"))
+            if not isinstance(raw, dict) or raw.get("status") not in ("complete", "partial", "failed", "skipped"):
+                raise ValueError("OCR 结果状态异常")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            error = "OCR 进程超时" if isinstance(exc, subprocess.TimeoutExpired) else "OCR 未返回有效结果"
+            raw = {"status": "failed", "_error": error}
+            (folder / f"{number}.error.json").write_text(json.dumps(raw), encoding="utf-8")
+        info = attempt_summary(raw)
+        attempts.append(info)
+        # 恢复会话会复用已完成项。补审进程异常时保留首轮有效意见。
+        if best is None or info["status"] == "complete" or (
+            info["status"] == "partial" and (
+                attempts[0]["status"] == "failed" or info["failed"] <= attempts[0]["failed"]
+            )
+        ) or (best.get("_error") and info["files"]):
+            if best and best.get("comments"):
+                # 有些恢复结果只带新增意见。同一位置同一类别按返回顺序复用原有指纹。
+                def anchor(comment):
+                    return tuple(comment.get(k) for k in ("path", "start_line", "end_line", "category"))
+
+                merged = list(best["comments"])
+                counts = defaultdict(int)
+                for comment in merged:
+                    counts[anchor(comment)] += 1
+                for comment in raw.get("comments") or []:
+                    key = anchor(comment)
+                    if counts[key]:
+                        counts[key] -= 1
+                    else:
+                        merged.append(comment)
+                raw["comments"] = merged
+            best = raw
+        if info["status"] not in ("partial", "failed"):
+            break
+        if raw.get("session_id"):
+            command.extend(["--resume", raw["session_id"]])
+    best["_attempts"] = attempts
+    return best
+
+
+def apply_review(commit, raw):
+    for key in ("reason", "ocr_items_failed", "ocr_items_selected", "ocr_attempts"):
+        commit.pop(key, None)
+    info = attempt_summary(raw)
+    comments = raw.get("comments") or []
+    commit.update(ocr_comments=len(comments), ocr_elapsed=info["elapsed"])
+    if info["failed"]:
+        commit.update(ocr_items_failed=info["failed"], ocr_items_selected=info["selected"])
+    if info["status"] == "complete":
+        commit["status"] = "complete"
+    elif info["status"] == "partial" or comments:
+        commit.update(status="partial", reason="OCR 只完成了部分审查")
+    elif info["status"] == "skipped":
+        commit.update(status="skipped", reason="OCR 未选中可审查项")
+    else:
+        commit.update(status="failed", reason=info["error"] or "OCR 未完成审查")
+    attempts = raw.get("_attempts", [info])
+    if len(attempts) > 1 or commit["status"] in ("failed", "partial"):
+        commit["ocr_attempts"] = attempts
+        if raw.get("_retry_skipped"):
+            commit["reason"] += " · " + raw["_retry_skipped"]
+    return comments
+
+
+def prune_runs(cache):
+    # 只清理专用目录中超过 14 天的运行记录，历史日报和待投递文件独立保留。
+    root = cache / "ocr-runs"
+    for day in root.glob("????-??-??"):
+        if not day.is_dir() or day.is_symlink() or day.is_junction():
+            continue
+        for run in day.glob("*/*/*"):
+            if (run.name.isdigit() and run.is_dir() and not run.is_symlink() and not run.is_junction()
+                    and run.resolve().is_relative_to(root.resolve())
+                    and run.stat().st_mtime < time.time() - 14 * 86400):
+                shutil.rmtree(run, ignore_errors=True)
 
 
 def collect(projects, day, report_day, cache, base, token, ocr, env, known, review_env, background):
@@ -313,25 +436,12 @@ def collect(projects, day, report_day, cache, base, token, ocr, env, known, revi
                 if remaining < 30:
                     commit.update(status="skipped", reason="超过日报审查时长预算")
                     continue
-                raw = review_commit(ocr, repo, sha, cache / "ocr-result.json", env, review_env, background,
-                                    min(remaining, 450), first_parent)
+                folder = cache / "ocr-runs" / str(report_day) / str(project_id) / sha / str(time.time_ns())
+                raw = review_commit(ocr, repo, sha, folder, env, review_env, background, remaining, first_parent)
                 model = (raw.get("llm") or {}).get("model")
                 if model:
                     models.add(model)
-                comments = raw.get("comments") or []
-                status = raw.get("status")
-                # 保留 OCR 实际覆盖和耗时，缺失的指标由日报按未记录处理。
-                metrics = raw.get("summary") or {}
-                commit.update(ocr_comments=len(comments), ocr_elapsed=(metrics.get("elapsed") or "")[:80])
-                failed_items = re.search(r"(\d+) of (\d+) selected item\(s\) failed", raw.get("message") or "")
-                if failed_items:
-                    commit.update(ocr_items_failed=int(failed_items[1]), ocr_items_selected=int(failed_items[2]))
-                if status == "complete":
-                    commit["status"] = status
-                elif status == "partial" or comments:
-                    commit.update(status="partial", reason="OCR 只完成了部分审查")
-                else:
-                    commit["reason"] = "OCR 未完成审查"
+                comments = apply_review(commit, raw)
                 occurrence = defaultdict(int)
                 for comment in comments:
                     assignee = merge_issue_author(repo, env, first_parent, sha, comment, known, deadline) if first_parent else None
@@ -342,6 +452,25 @@ def collect(projects, day, report_day, cache, base, token, ocr, env, known, revi
     return {"report_date": report_day.isoformat(), "commit_date": day.isoformat(),
             "duration_seconds": round(time.monotonic() - started), "model": "、".join(sorted(models))[:400] or "未取得模型信息",
             "projects": summaries, "issues": issues}
+
+
+def submit_report(worker, headers, report, config):
+    # 旧版接口禁止未知字段。只转换发送副本，保留本地完整补审记录。
+    if not config.get("ocr_attempts"):
+        report = json.loads(json.dumps(report))
+        for project in report["projects"]:
+            for commit in project["commits"]:
+                attempts = commit.pop("ocr_attempts", [])
+                if not attempts:
+                    continue
+                notes = [commit.get("reason", "")]
+                for label, attempt in zip(("首审", "补审"), attempts):
+                    result = {"complete": "完成", "partial": "部分完成", "failed": "失败", "skipped": "跳过"}
+                    notes.append(label + result.get(attempt["status"], "异常"))
+                    notes.append(attempt["error"])
+                    notes.extend(f"{Path(f['path']).name}：{f['reason']}" for f in attempt["files"])
+                commit["reason"] = " · ".join(filter(None, notes))[:2000]
+    return read_json(f"{worker}/reports", headers, report)
 
 
 def main():
@@ -365,17 +494,20 @@ def main():
     token = os.environ.get("REVIEW_GITLAB_TOKEN", legacy.get("TOKEN", ""))
     cache = Path(os.environ.get("REVIEW_WORK_DIR", Path.home() / "zhoubao-review")).resolve()
     cache.mkdir(parents=True, exist_ok=True)
+    prune_runs(cache)
     headers = {"Authorization": "Bearer " + worker_token}
     worker = f"{url}/api/reviews/worker"
     # 有待写入结果时优先重投，接口故障恢复后无需重新消耗 OCR 调用。
+    config = None
     for pending in sorted(cache.glob("*.pending.json")):
-        read_json(f"{worker}/reports", headers, json.loads(pending.read_text(encoding="utf-8")))
+        config = config or read_json(f"{worker}/projects", headers)
+        submit_report(worker, headers, json.loads(pending.read_text(encoding="utf-8")), config)
         pending.replace(pending.with_name(pending.name.replace(".pending.json", ".json")))
     completed = cache / f"{args.report_date}.json"
     if completed.exists() and not args.rebuild:
         print(f"{args.report_date} 日报已写入")
         return
-    config = read_json(f"{worker}/projects", headers)
+    config = config or read_json(f"{worker}/projects", headers)
     projects = config["projects"]
     if projects and (not gitlab or not token):
         raise RuntimeError("缺少本机 GitLab 实例地址或只读访问令牌")
@@ -392,7 +524,7 @@ def main():
     temp = pending.with_suffix(".tmp")
     temp.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
     temp.replace(pending)
-    read_json(f"{worker}/reports", headers, report)
+    submit_report(worker, headers, report, config)
     pending.replace(completed)
     print(f"{args.report_date} 日报已写入 · {len(projects)} 个项目 · {len(report['issues'])} 个问题")
 
