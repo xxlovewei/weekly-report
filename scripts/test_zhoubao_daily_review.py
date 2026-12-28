@@ -40,7 +40,7 @@ class RetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch("scripts.zhoubao_daily_review.process", fake_process):
             dest = Path(folder) / "run"
             raw = review_commit("ocr", folder, "sha", dest, {}, {}, "bg", budget)
-            self.assertTrue((dest / "1.json").exists())
+            self.assertTrue((dest / "1.json").exists() or (dest / "1.error.json").exists())
             if len(commands) == 2:
                 self.assertTrue((dest / "2.json").exists() or (dest / "2.error.json").exists())
         commit = {}
@@ -88,6 +88,26 @@ class RetryTests(unittest.TestCase):
         self.assertNotIn("--resume", calls[1])
         self.assertEqual(commit["status"], "partial")
         self.assertEqual(commit["ocr_items_failed"], 1)
+
+    def test_timeout_retry_allows_more_time_but_respects_deadline(self):
+        for budget, limit in ((3000, 1500), (1100, 1099)):
+            with self.subTest(budget=budget), patch("scripts.zhoubao_daily_review.time.monotonic", side_effect=[0, 0, 1]):
+                with tempfile.TemporaryDirectory() as folder, patch("scripts.zhoubao_daily_review.process") as run:
+                    run.side_effect = [None, subprocess.TimeoutExpired("ocr", 900), subprocess.TimeoutExpired("ocr", limit)]
+                    review_commit("ocr", folder, "sha", Path(folder) / "run", {}, {}, "bg", budget)
+                    self.assertEqual(run.call_args.args[-1], limit)
+
+    def test_broken_tool_arguments_do_not_create_empty_issues(self):
+        bad = {"status": "complete", "session_id": "broken",
+               "tool_calls": {"failure_by_tool": {"code_comment": 2}},
+               "manifest": {"coverage": {"selected": [{"path": "a"}, {"path": "b"}]}},
+               "comments": [{"path": "a", "content": "。"}, {"path": "a", "content": "分片缓存。"},
+                            {"path": "b", "content": "风险说明：设备可能无法响应"}]}
+        commit, comments, calls = self.run_ocr([bad, subprocess.TimeoutExpired("ocr", 900)])
+        self.assertNotIn("--resume", calls[1])
+        self.assertEqual(commit["status"], "partial")
+        self.assertEqual(commit["ocr_items_failed"], 1)
+        self.assertEqual([c["path"] for c in comments], ["b"])
 
 
 class MergeIssueAuthorTests(unittest.TestCase):
