@@ -22,11 +22,16 @@ function addDays(dateStr: string, days: number): string {
   return formatDate(date)
 }
 
+interface ReviewAttempt {
+  status: string; elapsed: string; failed: number; selected: number; error: string
+  files: { path: string; reason: string }[]
+}
 interface Commit {
   sha: string; author: string; author_name?: string; title: string; branches: string[]
   status: 'complete' | 'partial' | 'failed' | 'skipped'; reason: string
   ocr_elapsed?: string; ocr_comments?: number | null
   ocr_items_failed?: number | null; ocr_items_selected?: number | null
+  ocr_attempts?: ReviewAttempt[]
   additions?: number | null; deletions?: number | null
 }
 interface Project { project_id: number; alias: string; commits: Commit[]; positives: string[]; error: string; project_url?: string | null }
@@ -443,6 +448,18 @@ function toggleSeverity(level: string) {
                     {{ commit.ocr_comments ?? dialogIssueCountsByCommit.get(`${project.project_id}:${commit.sha}`) ?? 0 }} 条意见<template v-if="commit.ocr_elapsed"> · 耗时 {{ commit.ocr_elapsed }}</template><template v-if="commit.additions != null || commit.deletions != null"> · <span class="code-stats"><span v-if="commit.additions != null" class="additions">+{{ commit.additions }}</span><span v-if="commit.deletions != null" class="deletions">-{{ commit.deletions }}</span></span></template>
                   </p>
                   <p v-if="commit.reason || commit.ocr_items_failed != null">{{ commit.reason }}<template v-if="commit.ocr_items_failed != null"> · {{ commit.ocr_items_selected }} 个审查项中 {{ commit.ocr_items_failed }} 个失败</template></p>
+                  <!-- 补审成功后仍能追溯首轮失败，旧日报没有明细时只展示原有汇总。 -->
+                  <details v-if="commit.ocr_attempts?.length" class="review-attempts">
+                    <summary>失败明细<template v-if="commit.ocr_attempts.length > 1"> · 自动补审{{ statusLabel[commit.ocr_attempts[1].status] }}</template></summary>
+                    <div v-for="(attempt, index) in commit.ocr_attempts" :key="index">
+                      <strong>{{ index ? '补审' : '首审' }} · {{ statusLabel[attempt.status] }}</strong>
+                      <template v-if="attempt.elapsed"> · {{ attempt.elapsed }}</template>
+                      <template v-if="attempt.selected"> · {{ attempt.selected }} 项中 {{ attempt.failed }} 项失败</template>
+                      <p v-if="attempt.error">{{ attempt.error }}</p>
+                      <p v-else-if="!attempt.files.length && attempt.status !== 'complete'">OCR 未返回逐项明细</p>
+                      <p v-for="(file, i) in attempt.files" :key="i"><code>{{ file.path || '未提供路径' }}</code><br>{{ file.reason }}</p>
+                    </div>
+                  </details>
                 </div>
               </li>
             </ul>

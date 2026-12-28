@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -7,7 +8,75 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.zhoubao_daily_review import branch_commits, collect, finding
+from scripts.zhoubao_daily_review import apply_review, branch_commits, collect, finding, review_commit, submit_report
+
+
+class RetryTests(unittest.TestCase):
+    def run_ocr(self, results, budget=3000):
+        commands = []
+
+        def fake_process(args, repo, env, timeout):
+            if args[0] == "git":
+                return
+            commands.append(args)
+            result = results[len(commands) - 1]
+            if isinstance(result, Exception):
+                raise result
+            Path(args[-1]).write_text(json.dumps(result), encoding="utf-8")
+            if result["status"] == "partial":
+                raise subprocess.CalledProcessError(1, args)
+
+        with tempfile.TemporaryDirectory() as folder, patch("scripts.zhoubao_daily_review.process", fake_process):
+            dest = Path(folder) / "run"
+            raw = review_commit("ocr", folder, "sha", dest, {}, {}, "bg", budget)
+            self.assertTrue((dest / "1.json").exists())
+            if len(commands) == 2:
+                self.assertTrue((dest / "2.json").exists() or (dest / "2.error.json").exists())
+        commit = {}
+        comments = apply_review(commit, raw)
+        return commit, comments, commands
+
+    partial = {"status": "partial", "session_id": "existing", "comments": [{"path": "a"}],
+               "manifest": {"coverage": {"selected": [{"path": "a"}, {"path": "b"}],
+                                         "failed": [{"path": "b", "reason": "context deadline exceeded SECRET"}]}}}
+
+    def test_resume_and_preserve_first_failure(self):
+        commit, comments, calls = self.run_ocr([self.partial, {"status": "complete", "comments": [{"path": "b"}]}])
+        self.assertEqual(comments, [{"path": "a"}, {"path": "b"}])
+        self.assertEqual(calls[1][-4:-2], ["--resume", "existing"])
+        self.assertEqual(commit["status"], "complete")
+        self.assertNotIn("ocr_items_failed", commit)
+        self.assertEqual(commit["ocr_attempts"][0]["files"], [{"path": "b", "reason": "审查或模型请求超时"}])
+        self.assertNotIn("SECRET", str(commit))
+        report = {"projects": [{"commits": [commit]}]}
+        with patch("scripts.zhoubao_daily_review.read_json") as send:
+            submit_report("worker", {}, report, {})
+            old = send.call_args.args[2]["projects"][0]["commits"][0]
+            self.assertNotIn("ocr_attempts", old)
+            self.assertIn("补审完成", old["reason"])
+            submit_report("worker", {}, report, {"ocr_attempts": True})
+            self.assertEqual(len(send.call_args.args[2]["projects"][0]["commits"][0]["ocr_attempts"]), 2)
+
+    def test_failed_retry_keeps_findings_and_does_not_loop(self):
+        commit, comments, calls = self.run_ocr([self.partial, subprocess.TimeoutExpired("ocr", 900)])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(comments, [{"path": "a"}])
+        self.assertEqual(commit["ocr_items_failed"], 1)
+        self.assertEqual(commit["ocr_attempts"][1]["error"], "OCR 进程超时")
+
+    def test_budget_and_success_do_not_retry(self):
+        commit, _, calls = self.run_ocr([self.partial], 20)
+        self.assertIn("未补审", commit["reason"])
+        self.assertEqual(len(calls), 1)
+        commit, _, calls = self.run_ocr([{"status": "complete"}])
+        self.assertNotIn("ocr_attempts", commit)
+        self.assertEqual(len(calls), 1)
+
+    def test_failed_without_session_can_recover_partially(self):
+        commit, _, calls = self.run_ocr([{"status": "failed"}, self.partial])
+        self.assertNotIn("--resume", calls[1])
+        self.assertEqual(commit["status"], "partial")
+        self.assertEqual(commit["ocr_items_failed"], 1)
 
 
 class MergeIssueAuthorTests(unittest.TestCase):

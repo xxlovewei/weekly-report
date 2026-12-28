@@ -264,7 +264,7 @@ def remove_project(project_id: int, _=Depends(admin), db: Session = Depends(get_
 
 @router.get("/worker/projects", dependencies=[Depends(worker_auth)])
 def worker_projects(db: Session = Depends(get_db)):
-    return {"projects": [project_json(row) for row in active_projects(db)],
+    return {"ocr_attempts": True, "projects": [project_json(row) for row in active_projects(db)],
             "usernames": list(db.scalars(select(User.username)))}
 
 
@@ -288,6 +288,20 @@ class Finding(Input):
     suggestion_code: str = Field(default="", max_length=30000)
 
 
+class ReviewFailure(Input):
+    path: str = Field(max_length=4000)
+    reason: str = Field(max_length=250)
+
+
+class ReviewAttempt(Input):
+    status: Literal["complete", "partial", "failed", "skipped"]
+    elapsed: str = Field(default="", max_length=80)
+    failed: int = Field(ge=0)
+    selected: int = Field(ge=0)
+    error: str = Field(default="", max_length=250)
+    files: list[ReviewFailure] = Field(default_factory=list)
+
+
 class CommitSummary(Input):
     sha: str = Field(max_length=64)
     author: str = Field(max_length=250)
@@ -299,6 +313,8 @@ class CommitSummary(Input):
     ocr_comments: int | None = Field(default=None, ge=0)
     ocr_items_failed: int | None = Field(default=None, ge=0)
     ocr_items_selected: int | None = Field(default=None, ge=0)
+    # 审查轮次随日报项目 JSON 保存，历史记录缺失时按空列表处理。
+    ocr_attempts: list[ReviewAttempt] = Field(default_factory=list, max_length=2)
     additions: int | None = Field(default=None, ge=0)
     deletions: int | None = Field(default=None, ge=0)
 

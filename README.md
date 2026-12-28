@@ -87,6 +87,10 @@ API 文档在登录后的 `/api/docs`；所有受保护的写请求需要 `X-CSR
 
 ### Hermes 定时写入
 
+OCR 首审使用 4 路并发，每组限时 12 分钟，每轮进程最多运行 900 秒。首审失败或部分完成且日报预算剩余至少 30 秒时，自动补审一次。有会话 ID 时使用 `--resume`，没有会话时重跑同一提交。补审仍受日报总预算限制，失败时保留首审意见。
+
+每轮原始结果保存在 `REVIEW_WORK_DIR/ocr-runs/日报日期/项目ID/提交SHA/运行时间戳/`，启动时清理超过 14 天的运行记录。原始文件可能含源代码，应限制目录访问。周报只展示文件路径、归类后的原因和各轮状态。旧服务端通过 `reason` 接收简要信息，升级后可在审查总结中展开失败明细。
+
 后端部署时执行 `alembic upgrade head`，并在 Compose 的 `.env` 配置独立随机值 `REVIEW_WORKER_TOKEN`。在 Hermes 的 `.env` 配置相同的 `REVIEW_WORKER_TOKEN` 以及 `REVIEW_SYSTEM_URL`（周报系统的 HTTPS 页面根地址，生产地址保留 `/zhoubao` 前缀）。本机测试可以使用回环 HTTP 地址。
 
 定时脚本用本机 `REVIEW_GITLAB_URL`、`REVIEW_GITLAB_TOKEN` 读取 GitLab（需要读取 API 和克隆仓库权限）。已有旧任务的电脑默认复用用户目录下 `code-review/daily_fetch.py` 中的 GitLab 设置，也可通过 `REVIEW_GITLAB_LEGACY_SOURCE` 指定旧配置路径。OCR 使用本机 CLI 配置，可用 `REVIEW_OCR_PATH` 指定可执行文件。浏览器登录资料与定时任务独立。
