@@ -292,13 +292,26 @@ def attempt_summary(raw):
     }
 
 
+def ocr_executable(ocr):
+    # npm 的 Windows 启动器会依次拉起 cmd、Node 和 OCR。直接管理原生进程，
+    # 避免超时只终止 cmd，子进程继续占用输出管道并阻塞补审。
+    launcher = Path(ocr)
+    if launcher.name.lower() == "ocr.cmd" and launcher.is_absolute():
+        modules = launcher.parent / "node_modules"
+        for root in (modules / "@alibaba-group/open-code-review/node_modules", modules):
+            binaries = list(root.glob("@alibaba-group/ocr-win32-*/bin/opencodereview.exe"))
+            if len(binaries) == 1 and binaries[0].is_file():
+                return str(binaries[0])
+    return ocr
+
+
 def review_commit(ocr, repo, sha, folder, env, review_env, background, timeout, first_parent=None):
     deadline = time.monotonic() + timeout
     folder.mkdir(parents=True, exist_ok=False)
     process(["git", "checkout", "--quiet", "--detach", "--force", sha], repo, env, min(90, timeout))
     # 合并审查以目标分支的合并前版本为基准，覆盖从源分支合入的变更。
     revision = ["--from", first_parent, "--to", sha] if first_parent else ["--commit", sha]
-    command = [ocr, "review", "--repo", str(repo), *revision, "--format", "json", "--audience", "agent",
+    command = [ocr_executable(ocr), "review", "--repo", str(repo), *revision, "--format", "json", "--audience", "agent",
                "--background-file", str(background), "--effort", "low", "--max-tokens", "40000",
                "--timeout", "12", "--concurrency", "4"]
     attempts = []
@@ -312,7 +325,7 @@ def review_commit(ocr, repo, sha, folder, env, review_env, background, timeout, 
         try:
             try:
                 process([*command, "--output", str(output)], repo, review_env, min(900, remaining))
-            except subprocess.CalledProcessError:
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 # 部分完成时 CLI 也会返回非零退出码，优先解析原始结果。
                 if not output.is_file():
                     raise
