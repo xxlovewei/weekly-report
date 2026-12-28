@@ -8,10 +8,21 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.zhoubao_daily_review import apply_review, branch_commits, collect, finding, review_commit, submit_report
+from scripts.zhoubao_daily_review import apply_review, branch_commits, collect, finding, ocr_executable, review_commit, submit_report
 
 
 class RetryTests(unittest.TestCase):
+    def test_windows_launcher_uses_installed_native_executable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            launcher = str(Path(folder) / "ocr.cmd")
+            self.assertEqual(ocr_executable(launcher), launcher)
+            native = (Path(folder) / "node_modules/@alibaba-group/open-code-review/node_modules"
+                      / "@alibaba-group/ocr-win32-x64/bin/opencodereview.exe")
+            native.parent.mkdir(parents=True)
+            native.touch()
+            self.assertEqual(ocr_executable(launcher), str(native))
+            self.assertEqual(ocr_executable(str(native)), str(native))
+
     def run_ocr(self, results, budget=3000):
         commands = []
 
