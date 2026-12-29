@@ -9,7 +9,8 @@ const props = defineProps<{ projectId?: number; historyPlanId?: number; kind: 'b
 const emit = defineEmits<{ create: [name: string] }>()
 function requestCreate() {
   closeList()
-  emit('create', text.value.trim())
+  // 仅带入用户输入的搜索词，避免把已选分支当作新分支名。
+  emit('create', selected.value ? '' : text.value.trim())
 }
 const selected = defineModel<GitLabRef | null>({ default: null })
 const branches = defineModel<string[]>('branches', { default: () => [] })
@@ -206,6 +207,8 @@ onBeforeUnmount(() => {
       <small :id="`${inputId}-hint`">留空表示所有分支。启用排除规则后，命中的分支会跳过。</small>
     </template>
     <div ref="menu" popover="manual" class="gitlab-ref-menu">
+      <button v-if="creatable" type="button" class="gitlab-ref-more gitlab-ref-create"
+        @pointerdown.prevent @click="requestCreate">新增分支</button>
       <ul :id="listId" role="listbox" :aria-label="label" :aria-busy="loading" :aria-multiselectable="reviewProject ? true : undefined">
         <li v-for="(option, index) in options" :id="`${listId}-${index}`" :key="option.name"
           role="option" :aria-selected="reviewProject ? branches.includes(option.name) : selected?.name === option.name"
@@ -218,8 +221,6 @@ onBeforeUnmount(() => {
       <p v-if="error" class="review-error" role="alert">{{ error }}</p>
       <p v-else-if="loading" role="status">正在查询…</p>
       <p v-else-if="!options.length" role="status">没有匹配的{{ kind === 'branches' ? '分支' : '标签' }}</p>
-      <button v-if="creatable && text.trim() && !error && !loading && !options.length" type="button"
-        class="gitlab-ref-more" @pointerdown.prevent @click="requestCreate">创建{{ kind === 'branches' ? '分支' : '标签' }}</button>
       <button v-if="error || hasMore" type="button" :disabled="loading" class="gitlab-ref-more"
         @pointerdown.prevent @click="fetchOptions(currentPage + 1)">{{ error ? '重试' : '加载更多' }}</button>
     </div>
@@ -242,4 +243,5 @@ onBeforeUnmount(() => {
 .gitlab-ref-menu p { margin: 0; padding: .45rem .6rem; }
 .gitlab-ref-more { padding: .4rem .6rem; border: 0; border-top: 1px solid currentColor; background: Canvas; width: 100%; }
 .gitlab-ref-more:hover { background: #ffff00; }
+.gitlab-ref-create { border-top: 0; border-bottom: 1px solid currentColor; font-weight: 600; }
 </style>

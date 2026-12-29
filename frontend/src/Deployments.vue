@@ -128,7 +128,7 @@ const branch = ref<GitLabRef | null>(null), tag = ref<GitLabRef | null>(null)
 const mergeSource = ref<GitLabRef | null>(null), mergeTarget = ref<GitLabRef | null>(null)
 const configDialog = ref<HTMLDialogElement>(), branchDialog = ref<HTMLDialogElement>()
 const baseBranch = ref<GitLabRef | null>(null)
-const pendingBranch = ref(''), creatingSource = ref(false)
+const pendingBranch = ref(''), creatingSource = ref<boolean | null>(null)
 const repositoryKey = ref(0), repositoryFeedback = ref('')
 const branchPicker = ref<InstanceType<typeof GitLabRefPicker> | null>(null), tagPicker = ref<InstanceType<typeof GitLabRefPicker> | null>(null)
 const busy = ref(false), error = ref(''), feedback = ref('')
@@ -845,8 +845,8 @@ async function saveForm() {
         <option v-for="item in configured" :key="item.id" :value="item.id">{{ item.name }}</option>
       </select></label>
       <div v-if="projectId" :key="repositoryKey" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:12px;align-items:end">
-        <GitLabRefPicker v-model="mergeSource" :project-id="projectId" kind="branches" label="开发分支" :disabled="busy" creatable @create="startBranch($event, true)" />
-        <GitLabRefPicker v-model="mergeTarget" :project-id="projectId" kind="branches" label="发版分支" :disabled="busy" creatable @create="startBranch($event, false)" />
+        <GitLabRefPicker v-model="mergeSource" :project-id="projectId" kind="branches" label="开发分支" :disabled="busy" :creatable="can('deployments-overview:branch')" @create="startBranch($event, true)" />
+        <GitLabRefPicker v-model="mergeTarget" :project-id="projectId" kind="branches" label="发版分支" :disabled="busy" :creatable="can('deployments-overview:branch')" @create="startBranch($event, false)" />
         <span title="代码合并方向是从“开发分支”合并到“发版分支”。"><button type="button" class="secondary-button" :disabled="busy || !mergeSource || !mergeTarget || mergeSource.name === mergeTarget.name" v-if="can('deployments-overview:merge')" @click="mergeBranches">合并</button></span>
       </div>
       <p v-if="repositoryFeedback" role="status">{{ repositoryFeedback }}</p>
@@ -854,13 +854,14 @@ async function saveForm() {
       <footer><button type="button" class="secondary-button" :disabled="busy" @click="configDialog?.close()">取消</button>
         <button class="primary-button" :disabled="busy || !mergeSource || !mergeTarget">保存</button></footer>
     </form>
-    <dialog ref="branchDialog" aria-label="创建分支" class="review-dialog release-dialog" @cancel="busy && $event.preventDefault()" @close="pendingBranch = ''; error = ''">
+    <dialog ref="branchDialog" aria-label="新增分支" class="review-dialog release-dialog" @cancel="busy && $event.preventDefault()" @close="creatingSource = null; error = ''">
       <form class="stack-form" @submit.prevent="createBranch">
-        <h2>创建分支 · {{ pendingBranch }}</h2>
-        <GitLabRefPicker v-if="projectId && pendingBranch" v-model="baseBranch" :project-id="projectId" kind="branches" label="基于分支" :disabled="busy" />
+        <h2>新增分支</h2>
+        <label>新分支名称<input v-model.trim="pendingBranch" required maxlength="255" autocomplete="off" :disabled="busy" /></label>
+        <GitLabRefPicker v-if="projectId && creatingSource !== null" v-model="baseBranch" :project-id="projectId" kind="branches" label="基于分支" :disabled="busy" />
         <p v-if="error" role="alert" class="review-error">{{ error }}</p>
         <footer><button type="button" class="secondary-button" :disabled="busy" @click="branchDialog?.close()">取消</button>
-          <button class="primary-button" :disabled="busy || !baseBranch">确定</button></footer>
+          <button class="primary-button" :disabled="busy || !pendingBranch || !baseBranch">确定</button></footer>
       </form>
     </dialog>
   </dialog>
