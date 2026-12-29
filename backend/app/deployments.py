@@ -79,7 +79,8 @@ class PlanVersionInput(Input):
 class PlansInput(Input):
     project_id: int
     sites: list[str] = Field(min_length=1, max_length=18)
-    version: PlanVersionInput
+    version: PlanVersionInput | None = None
+    version_id: int | None = None
     scheduled_at: AwareDatetime
     upgrade_content: str = ""
 
@@ -245,6 +246,14 @@ def plan_version_json(plan):
     return {**(version_json(plan.version) or {}), **(plan.version_refs or {})}
 
 
+def memo_in_range(plan, memo):
+    # 未归档项保留，已归档项按机房实际起点和计划终点筛选。
+    if memo.version is None:
+        return True
+    key = version_key(memo.version.number)
+    return (not plan.from_version or key > version_key(plan.from_version.number)) and key <= version_key(plan.version.number)
+
+
 def plan_json(plan, *, details=False, actor=None):
     result = {key: getattr(plan, key) for key in ("id", "project_id", "project_name", "site", "network", "status",
                                                  "scheduled_at", "upgrade_content", "deployed_at", "rolled_back_at",
@@ -252,7 +261,9 @@ def plan_json(plan, *, details=False, actor=None):
     result.update(version=plan_version_json(plan), from_version=version_json(plan.from_version),
                   checklist_count=len(plan.items), can_confirm=checklist_complete(plan))
     if details:
-        result["items"] = [item_json(item, actor) for item in plan.items]
+        result["items"] = [item_json(item, actor) for item in plan.items
+                           if plan.status not in OPEN_STATES or memo_in_range(plan, item.memo)]
+        result["checklist_count"] = len(result["items"])
     return result
 
 
@@ -305,9 +316,14 @@ def tags(project_id: int, search: str = Query(default="", max_length=1000), page
 
 
 @router.get("/projects/{project_id}/versions")
-def list_versions(project_id: int, _=Depends(admin), db: Session = Depends(get_db)):
+def list_versions(project_id: int, published_only: bool = False, _=Depends(admin), db: Session = Depends(get_db)):
     get_active_project(db, project_id)
-    return [version_json(row) for row in versions(db, project_id)]
+    rows = versions(db, project_id)
+    if published_only:
+        published = set(db.scalars(select(DeploymentPlan.version_id).where(
+            DeploymentPlan.project_id == project_id, DeploymentPlan.status.in_(DEPLOYED_STATES))))
+        rows = [row for row in rows if row.id in published]
+    return [version_json(row) for row in rows]
 
 
 def resolve_version_refs(project, data, current=None):
@@ -496,28 +512,17 @@ def add_baseline(data: BaselineInput, actor=Depends(admin), db: Session = Depend
 
 
 def memo_candidates(db, plan):
-    # 以成功计划的执行结果为准。尚未执行的归档事项继续随该机房的后续计划滚动。
-    history = db.execute(select(DeploymentItem.memo_id, DeploymentItem.done, DeploymentItem.removed).join(DeploymentPlan)
-                         .where(DeploymentPlan.project_id == plan.project_id, DeploymentPlan.site == plan.site,
-                                DeploymentPlan.network == plan.network, DeploymentPlan.status == "succeeded")).all()
-    handled = {memo_id for memo_id, done, removed in history if done and not removed}
-    skipped = {memo_id for memo_id, _, removed in history if removed}
-    baseline = db.scalar(select(DeploymentVersion.number).select_from(DeploymentPlan)
-                         .join(DeploymentVersion, DeploymentPlan.version_id == DeploymentVersion.id)
-                         .where(DeploymentPlan.project_id == plan.project_id, DeploymentPlan.site == plan.site,
-                                DeploymentPlan.network == plan.network, DeploymentPlan.status == "baseline"))
-    earliest = version_key(baseline) if baseline else None
-    latest = version_key(plan.version.number)
+    # 已在该机房完成的事项无需再次派发。
+    handled = select(DeploymentItem.memo_id).join(DeploymentPlan).where(
+        DeploymentPlan.project_id == plan.project_id, DeploymentPlan.site == plan.site,
+        DeploymentPlan.network == plan.network, DeploymentPlan.status == "succeeded",
+        DeploymentItem.done.is_(True), DeploymentItem.removed.is_(False))
     rows = db.scalars(select(DeploymentMemo).join(DeploymentMemoTarget)
                       .where(DeploymentMemo.project_id == plan.project_id, DeploymentMemo.network == plan.network,
                              DeploymentMemo.deleted_at.is_(None),
                              DeploymentMemoTarget.site == plan.site, DeploymentMemo.id.not_in(handled))
                       .order_by(DeploymentMemo.id))
-    # 已补录的基线覆盖更早的归档事项；基线后明确移除的事项仍需处理。
-    return {memo.id: memo for memo in rows if memo.version is None or (
-        version_key(memo.version.number) <= latest
-        and (earliest is None or version_key(memo.version.number) > earliest or memo.id in skipped)
-    )}
+    return {memo.id: memo for memo in rows if memo_in_range(plan, memo)}
 
 
 def append_candidates(plan, candidates, seen):
@@ -527,15 +532,47 @@ def append_candidates(plan, candidates, seen):
                                              author_name=memo.author.display_name))
 
 
+def release_notes(db, project_id, target):
+    # 多个机房可能重复上线同一版本，优先使用最早的非空说明。
+    rows = db.execute(select(DeploymentVersion.number, DeploymentPlan.upgrade_content)
+                      .join(DeploymentPlan, DeploymentPlan.version_id == DeploymentVersion.id)
+                      .where(DeploymentPlan.project_id == project_id, DeploymentPlan.status.in_(DEPLOYED_STATES))
+                      .order_by(DeploymentPlan.id))
+    notes = {}
+    for number, content in rows:
+        if version_key(number) <= version_key(target):
+            notes[number] = notes.get(number) or content.strip()
+    if target not in notes:
+        raise HTTPException(422, "请选择该项目已发布的版本")
+    return sorted(notes.items(), key=lambda pair: version_key(pair[0]))
+
+
+def site_upgrade_content(notes, current):
+    # 按机房当前版本截取升级区间，单条说明保留原文。
+    parts = [(number, content) for number, content in notes
+             if content and (not current or version_key(number) > version_key(current.version.number))]
+    if len(parts) == 1:
+        return parts[0][1]
+    return "\n".join(f"------------{number}------------\n{content}" for number, content in parts)
+
+
 @router.post("/plans", status_code=201)
 def create_plans(data: PlansInput, actor=Depends(admin), db: Session = Depends(get_db)):
-    if not actor.access.can("deployments-overview:version"):
-        raise HTTPException(403, "没有登记版本的权限")
-    if not actor.access.can("deployments-overview:tag"):
-        raise HTTPException(403, "没有创建 GitLab 标签的权限")
-    # 仅接收版本号，分支和标签由服务端根据当前项目配置确定。
-    version = register_version(db, data.project_id, VersionInput(number=data.version.number), created_with_plan=True)
-    project, sites, version = checked_targets(db, data, version)
+    if (data.version is None) == (data.version_id is None):
+        raise HTTPException(422, "请选择已发布版本或输入新版本号")
+    if data.version:
+        if not actor.access.can("deployments-overview:version"):
+            raise HTTPException(403, "没有登记版本的权限")
+        if not actor.access.can("deployments-overview:tag"):
+            raise HTTPException(403, "没有创建 GitLab 标签的权限")
+        # 仅接收版本号，分支和标签由服务端根据当前项目配置确定。
+        version = register_version(db, data.project_id, VersionInput(number=data.version.number), created_with_plan=True)
+        project, sites, version = checked_targets(db, data, version)
+    else:
+        # 复用已上线版本，不再合并分支或创建标签。
+        lock_task_changes(db)
+        project, sites, version = checked_targets(db, data)
+        notes = release_notes(db, project.id, version.number)
     rows = []
     for site in sites:
         if db.scalar(target_plans(project, site).where(DeploymentPlan.status.in_(OPEN_STATES)).limit(1)):
@@ -544,15 +581,17 @@ def create_plans(data: PlansInput, actor=Depends(admin), db: Session = Depends(g
         if current and version_key(version.number) <= version_key(current.version.number):
             raise HTTPException(422, f"目标版本必须高于{SITES[site]}当前版本 {current.version.number}")
         row = new_plan(project, site, version, from_version=current.version if current else None,
-                       scheduled_at=data.scheduled_at, upgrade_content=data.upgrade_content, status="draft")
+                       scheduled_at=data.scheduled_at, status="draft",
+                       upgrade_content=data.upgrade_content if data.version else site_upgrade_content(notes, current))
         append_candidates(row, memo_candidates(db, row), set())
         rows.append(row)
     # 先验证所有计划能入库，合并或打标失败则回滚本次版本和计划。
     db.add_all(rows)
     db.flush()
-    head, tag = gitlab.plan_release(project, f"v{version.number}", can_merge=actor.access.can("deployments-overview:merge"))
-    version.branch, version.sha, version.branch_url = head["name"], head["sha"], head["url"]
-    version.tag, version.tag_sha, version.tag_url = tag["name"], tag["sha"], tag["url"]
+    if data.version:
+        head, tag = gitlab.plan_release(project, f"v{version.number}", can_merge=actor.access.can("deployments-overview:merge"))
+        version.branch, version.sha, version.branch_url = head["name"], head["sha"], head["url"]
+        version.tag, version.tag_sha, version.tag_url = tag["name"], tag["sha"], tag["url"]
     db.commit()
     return [plan_json(row) for row in rows]
 
@@ -795,7 +834,9 @@ def refresh_checklist(plan_id: int, data: RevisionInput, actor=Depends(admin), d
 def confirm_checklist(plan_id: int, data: ChecklistInput, actor=Depends(admin), db: Session = Depends(get_db)):
     lock_task_changes(db)
     plan = get_plan(db, plan_id)
+    # 已有计划的备忘可能被重新归档，确认时同步移除范围外的旧检查项。
     removed = set(data.removed_ids)
+    removed.update(item.id for item in plan.items if not memo_in_range(plan, item.memo))
     if plan.status == "ready" and plan.revision != data.revision and removed == {i.id for i in plan.items if i.removed} and all(
         item.removed or item.card_id is not None for item in plan.items
     ):

@@ -124,6 +124,9 @@ const attachmentError = ref('')
 const draggingFiles = ref(false)
 const versions = ref<Version[]>([])
 const newVersion = ref(false), number = ref('')
+// 选择或完整输入已发布版本时，按版本 ID 复用历史记录。
+const publishedVersion = computed(() => mode.value === 'plan'
+  ? versions.value.find(item => item.number === number.value) : undefined)
 const branch = ref<GitLabRef | null>(null), tag = ref<GitLabRef | null>(null)
 const mergeSource = ref<GitLabRef | null>(null), mergeTarget = ref<GitLabRef | null>(null)
 const configDialog = ref<HTMLDialogElement>(), branchDialog = ref<HTMLDialogElement>()
@@ -470,14 +473,7 @@ async function loadVersions(selectId?: number) {
   resetVersion()
   if (!projectId.value) return
   if (mode.value === 'plan') {
-    const config = await api<{ source: GitLabRef | null; target: GitLabRef | null }>(`/deployments/projects/${projectId.value}/release-config`)
-    if (!config.source || !config.target) {
-      projectId.value = null
-      window.alert('该项目尚未配置有效的开发分支和发版分支，请先完成发版配置。')
-      return
-    }
-    // 提交记录取自开发分支，保存时由后端重新读取配置。
-    branch.value = config.source
+    versions.value = await api<Version[]>(`/deployments/projects/${projectId.value}/versions?published_only=true`)
     return
   }
   if (mode.value === 'memo') {
@@ -562,6 +558,13 @@ function newVersionPayload() {
 async function fetchCommitMessages() {
   await run(async () => {
     const path = `/deployments/projects/${projectId.value}/commit-messages`
+    const config = await api<{ source: GitLabRef | null; target: GitLabRef | null }>(`/deployments/projects/${projectId.value}/release-config`)
+    if (!config.source || !config.target) {
+      window.alert('该项目尚未配置有效的开发分支和发版分支，请先完成发版配置。')
+      return
+    }
+    // 提交记录取自开发分支，保存时由后端重新读取配置。
+    branch.value = config.source
     const selection = newVersion.value ? { version: newVersionPayload() } : { version_id: versionId.value }
     let result = await api<CommitMessages>(path, 'POST', selection)
     if ('requires_recent_confirmation' in result) {
@@ -604,10 +607,11 @@ async function saveForm() {
         versions.value.unshift(saved); versionId.value = saved.id; newVersion.value = false
       }
       if (!newVersion.value && !versionId.value) throw new Error('请选择版本')
-      const selection = baseline ? { version_id: versionId.value } : { version: { number: number.value } }
+      const selection = publishedVersion.value ? { version_id: publishedVersion.value.id }
+        : baseline ? { version_id: versionId.value } : { version: { number: number.value } }
       const rows = await api<Plan[]>(`/deployments/${baseline ? 'baselines' : 'plans'}`, 'POST', {
         ...payload, ...selection, ...(baseline ? { deployed_at: datePayload(timestamp.value) }
-          : { scheduled_at: datePayload(timestamp.value), upgrade_content: upgradeContent.value }),
+          : { scheduled_at: datePayload(timestamp.value), upgrade_content: publishedVersion.value ? undefined : upgradeContent.value }),
       }).catch(cause => {
         if (!baseline) window.alert(cause.message)
         throw cause
@@ -935,22 +939,26 @@ async function saveForm() {
           <button type="button" class="mini-button" :aria-pressed="newVersion" :disabled="busy" @click="newVersion = true">登记新版本</button>
         </div>
         <div class="release-form-row">
-          <label v-if="newVersion">版本号<input v-model.trim="number" type="text" placeholder="x.x.x" pattern="(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)" required maxlength="40" :disabled="busy" /></label>
+          <label v-if="newVersion">版本号<input :list="mode === 'plan' ? 'published-versions' : undefined" autocomplete="off" v-model.trim="number" type="text" placeholder="x.x.x" pattern="(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)" required maxlength="40" :disabled="busy" /></label>
           <label v-else>版本号<select v-model="versionId" required :disabled="busy"><option :value="null" disabled>请选择版本</option><option v-for="item in versions" :key="item.id" :value="item.id">{{ [item.number, item.branch, item.tag].filter(Boolean).join(' · ') }}</option></select></label>
           <label>{{ mode === 'plan' ? '计划日期（北京时间）' : '实际上线日期（北京时间，选填）' }}
             <input v-model="timestamp" type="date" :required="mode === 'plan'" />
           </label>
         </div>
-        <label v-if="mode === 'plan'">GitLab 标签<input :value="number ? 'v' + number : ''" placeholder="v{x.x.x}" readonly /></label>
+        <datalist v-if="mode === 'plan'" id="published-versions">
+          <option v-for="item in versions" :key="item.id" :value="item.number" />
+        </datalist>
+        <label v-if="mode === 'plan'">GitLab 标签<input :value="publishedVersion ? (publishedVersion.tag || '无标签') : number ? 'v' + number : ''" placeholder="v{x.x.x}" readonly /></label>
         <div v-else-if="newVersion && projectId" class="release-form-row">
           <GitLabRefPicker :key="`branch-${projectId}`" ref="branchPicker" v-model="branch" :project-id="projectId" kind="branches" :disabled="busy" />
           <GitLabRefPicker :key="`tag-${projectId}`" ref="tagPicker" v-model="tag" :project-id="projectId" kind="tags" :disabled="busy" />
         </div>
-        <label v-if="mode === 'plan'">升级内容<textarea v-model="upgradeContent" rows="4" wrap="soft" /></label>
+        <p v-if="publishedVersion">保存时将按各机房当前版本自动汇总至 {{ publishedVersion.number }} 的升级内容。</p>
+        <label v-else-if="mode === 'plan'">升级内容<textarea v-model="upgradeContent" rows="4" wrap="soft" /></label>
       </template>
       <p v-if="error" class="review-error" role="alert">{{ error }}</p>
       <div class="top-actions">
-        <button v-if="mode === 'plan'" type="button" class="secondary-button" :disabled="busy || !projectId" @click="fetchCommitMessages">获取提交记录</button>
+        <button v-if="mode === 'plan' && !publishedVersion" type="button" class="secondary-button" :disabled="busy || !projectId" @click="fetchCommitMessages">获取提交记录</button>
         <button type="button" class="secondary-button" :disabled="busy" @click="editor?.close()">关闭</button>
         <button class="primary-button" :disabled="busy || !projectId || (mode === 'memo' && memoNotesTooLong)">保存</button>
       </div>
