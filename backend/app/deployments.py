@@ -73,7 +73,9 @@ class TargetsInput(Input):
 
 
 class PlanVersionInput(Input):
-    number: VersionNumber
+    # 新增计划要求三段正整数，保留基线和历史版本原有的零值规则。
+    model_config = {"str_strip_whitespace": False}
+    number: str = Field(max_length=40, pattern=r"^[1-9][0-9]*(\.[1-9][0-9]*){2}$")
 
 
 class PlansInput(Input):
