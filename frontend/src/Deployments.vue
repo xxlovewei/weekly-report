@@ -124,6 +124,19 @@ const attachmentError = ref('')
 const draggingFiles = ref(false)
 const versions = ref<Version[]>([])
 const newVersion = ref(false), number = ref('')
+const planNumberPattern = /^[1-9][0-9]*(\.[1-9][0-9]*){2}$/
+const planVersions = computed(() => versions.value.filter(item => planNumberPattern.test(item.number)))
+
+// 输入过程中允许停在分隔点，非法输入或粘贴时保留原版本号。
+function inputPlanNumber(event: Event) {
+  const input = event.target as HTMLInputElement
+  const parts = input.value.split('.')
+  if (parts.length <= 3 && parts.every((part, i) => (!part && i === parts.length - 1) || /^[1-9][0-9]*$/.test(part))) {
+    number.value = input.value
+  } else {
+    input.value = number.value
+  }
+}
 // 选择或完整输入已发布版本时，按版本 ID 复用历史记录。
 const publishedVersion = computed(() => mode.value === 'plan'
   ? versions.value.find(item => item.number === number.value) : undefined)
@@ -939,14 +952,15 @@ async function saveForm() {
           <button type="button" class="mini-button" :aria-pressed="newVersion" :disabled="busy" @click="newVersion = true">登记新版本</button>
         </div>
         <div class="release-form-row">
-          <label v-if="newVersion">版本号<input :list="mode === 'plan' ? 'published-versions' : undefined" autocomplete="off" v-model.trim="number" type="text" placeholder="x.x.x" pattern="(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)" required maxlength="40" :disabled="busy" /></label>
+          <label v-if="mode === 'plan'">版本号<input list="published-versions" autocomplete="off" :value="number" @input="inputPlanNumber" type="text" placeholder="x.x.x（每段为正整数）" :pattern="planNumberPattern.source" title="请输入三段正整数，例如 1.2.3" required maxlength="40" :disabled="busy" /></label>
+          <label v-else-if="newVersion">版本号<input autocomplete="off" v-model.trim="number" type="text" placeholder="x.x.x" pattern="(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)" required maxlength="40" :disabled="busy" /></label>
           <label v-else>版本号<select v-model="versionId" required :disabled="busy"><option :value="null" disabled>请选择版本</option><option v-for="item in versions" :key="item.id" :value="item.id">{{ [item.number, item.branch, item.tag].filter(Boolean).join(' · ') }}</option></select></label>
           <label>{{ mode === 'plan' ? '计划日期（北京时间）' : '实际上线日期（北京时间，选填）' }}
             <input v-model="timestamp" type="date" :required="mode === 'plan'" />
           </label>
         </div>
         <datalist v-if="mode === 'plan'" id="published-versions">
-          <option v-for="item in versions" :key="item.id" :value="item.number" />
+          <option v-for="item in planVersions" :key="item.id" :value="item.number" />
         </datalist>
         <label v-if="mode === 'plan'">GitLab 标签<input :value="publishedVersion ? (publishedVersion.tag || '无标签') : number ? 'v' + number : ''" placeholder="v{x.x.x}" readonly /></label>
         <div v-else-if="newVersion && projectId" class="release-form-row">

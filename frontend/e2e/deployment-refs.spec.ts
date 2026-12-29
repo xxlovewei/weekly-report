@@ -195,13 +195,20 @@ test('路局发版计划默认全选并校验发版配置，升级内容保留�
   await expect(rooms.locator('input:checked')).toHaveCount(18)
   const version = dialog.getByLabel('版本号', { exact: true })
   const plannedDate = dialog.getByLabel('计划日期（北京时间）', { exact: true })
-  await version.fill('1.1.0')
+  for (const invalid of ['0.1.2', '1.01.2', '1.1.0', '1..2', '1.2.3.4', 'v1.2.3', '1.2.3 ']) {
+    await version.fill(invalid)
+    await expect(version).toHaveValue('')
+  }
+  await version.pressSequentially('10.2.')
+  expect(await version.evaluate(input => (input as HTMLInputElement).validity.patternMismatch)).toBe(true)
+  await version.pressSequentially('30')
+  await expect(version).toHaveValue('10.2.30')
   expect((await version.boundingBox())?.y).toBe((await plannedDate.boundingBox())?.y)
   await plannedDate.fill('2026-12-03')
   await dialog.getByLabel('升级内容').fill(content)
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
   await expect(dialog).toBeHidden()
-  expect(saved[0]).toMatchObject({ version: { number: '1.1.0' }, sites: Object.keys(sites), scheduled_at: '2026-12-03T00:00:00+08:00', upgrade_content: content })
+  expect(saved[0]).toMatchObject({ version: { number: '10.2.30' }, sites: Object.keys(sites), scheduled_at: '2026-12-03T00:00:00+08:00', upgrade_content: content })
 })
 
 test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果', async ({ page }) => {
