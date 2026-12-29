@@ -6,8 +6,8 @@ function planPage(items: unknown[] = [], total = items.length, page = 1) {
 }
 
 for (const mode of ['补录部署基线', '新增发版计划'] as const) {
-  test(`${mode}使用 GitLab 查询结果选择分支和标签`, async ({ page }) => {
-    const admin = { id: 42, username: 'admin', display_name: '管理员', roles: ['admin'], is_active: true, status: '正常' }
+  test(`${mode}按表单模式处理 GitLab 分支和标签`, async ({ page }) => {
+    const admin = { id: 42, username: 'admin', display_name: '管理员', roles: ['admin'], superuser: true, pages: ['deployments-plans'], is_active: true, status: '正常' }
     const branch = { name: 'release/1.2.3', sha: 'a'.repeat(40) }
     const tag = { name: 'prod/1.2.3', sha: 'b'.repeat(40) }
     const requests: string[] = []
@@ -40,6 +40,7 @@ for (const mode of ['补录部署基线', '新增发版计划'] as const) {
         const results = kind === 'branches' ? [branch, { name: 'main', sha: 'c'.repeat(40) }] : [tag]
         return route.fulfill({ json: { items: results.filter(item => item.name.includes(search)), has_more: false } })
       }
+      if (path.endsWith('/release-config')) return route.fulfill({ json: { source: branch, target: branch } })
       if (path.endsWith('/commit-messages')) {
         const data = request.postDataJSON()
         commitRequests.push(data)
@@ -58,8 +59,7 @@ for (const mode of ['补录部署基线', '新增发版计划'] as const) {
       if (path.endsWith('/notifications/unread')) return route.fulfill({ json: { count: 0 } })
       return route.fulfill({ json: [] })
     })
-    await page.goto('/deployments')
-    await page.getByRole('button', { name: '发版计划', exact: true }).click()
+    await page.goto('/deployments/plans')
     if (mode === '新增发版计划') {
       await page.getByRole('button', { name: '发版配置' }).click()
       const config = page.getByRole('dialog', { name: '发版配置' })
@@ -81,12 +81,14 @@ for (const mode of ['补录部署基线', '新增发版计划'] as const) {
     await page.getByRole('button', { name: mode, exact: true }).click()
 
     const dialog = page.getByRole('dialog', { name: mode })
+    if (mode === '新增发版计划') await dialog.getByRole('combobox', { name: '项目', exact: true }).selectOption('1')
     await dialog.getByLabel('版本号', { exact: true }).fill('1.2.3')
     const branches = dialog.getByRole('combobox', { name: 'GitLab 分支（选填）', exact: true })
     const tags = dialog.getByRole('combobox', { name: 'GitLab 标签（选填）', exact: true })
     if (mode === '新增发版计划') {
       await expect(branches).toHaveCount(0)
-      await expect(tags).toHaveAttribute('placeholder', 'v1.2.3')
+      await expect(dialog.getByLabel('GitLab 标签')).toHaveValue('v1.2.3')
+      await expect(dialog.getByLabel('GitLab 标签')).not.toBeEditable()
     } else {
       await branches.click()
       await expect(dialog.getByRole('option', { name: 'main', exact: false })).toBeVisible()
@@ -110,25 +112,18 @@ for (const mode of ['补录部署基线', '新增发版计划'] as const) {
       await expect(dialog.getByRole('option', { name: /release\/1\.2\.3/ })).toBeVisible()
       await dialog.getByRole('option', { name: /release\/1\.2\.3/ }).click()
 
-    }
-    await tags.click()
-    await expect(dialog.getByRole('option', { name: /prod\/1\.2\.3/ })).toBeVisible()
-    expect(requests).toContain('tags::1')
-    await tags.fill('不存在')
-    await expect(dialog.getByText('没有匹配的标签')).toBeVisible()
-    await dialog.getByRole('button', { name: '保存', exact: true }).click()
-    expect(saved).toHaveLength(0)
-    await dialog.getByRole('button', { name: '清空GitLab 标签' }).click()
-    await expect(tags).toHaveValue('')
-    if (mode === '新增发版计划') {
-      await tags.fill('v9.9.9')
-      await dialog.getByRole('button', { name: '创建标签' }).click()
-      await expect(tags).toHaveValue('v9.9.9')
-      expect(writes.at(-1)).toEqual({ name: 'v9.9.9' })
-    }
-    await tags.fill('prod/')
-    await dialog.getByRole('option', { name: /prod\/1\.2\.3/ }).click()
-    await expect(tags).toHaveValue(tag.name)
+      await tags.click()
+      await expect(dialog.getByRole('option', { name: /prod\/1\.2\.3/ })).toBeVisible()
+      expect(requests).toContain('tags::1')
+      await tags.fill('不存在')
+      await expect(dialog.getByText('没有匹配的标签')).toBeVisible()
+      await dialog.getByRole('button', { name: '保存', exact: true }).click()
+      expect(saved).toHaveLength(0)
+      await dialog.getByRole('button', { name: '清空GitLab 标签' }).click()
+      await expect(tags).toHaveValue('')
+      await tags.fill('prod/')
+      await dialog.getByRole('option', { name: /prod\/1\.2\.3/ }).click()
+      await expect(tags).toHaveValue(tag.name)    }
     const commits = dialog.getByRole('button', { name: '获取提交记录' })
     if (mode === '新增发版计划') {
       let prompt = ''
@@ -143,30 +138,35 @@ for (const mode of ['补录部署基线', '新增发版计划'] as const) {
       await commits.click()
       await expect(dialog.getByLabel('升级内容')).toHaveValue(messages.join('\n\n'))
       expect(commitRequests).toHaveLength(3)
-      expect(commitRequests.at(-1)).toMatchObject({ allow_recent: true, version: { branch: null, tag: tag.name } })
+      expect(commitRequests.at(-1)).toMatchObject({ allow_recent: true, version: { branch: branch.name, tag: null } })
     } else {
       await expect(commits).toHaveCount(0)
     }
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     await expect(dialog).toBeHidden()
-    expect(saved).toEqual([{ number: '1.2.3', branch: mode === '新增发版计划' ? null : branch.name, sha: mode === '新增发版计划' ? null : branch.sha, tag: tag.name, tag_sha: tag.sha }])
     expect(savedTargets[0]).toMatchObject({ sites: ['national'] })
-    if (mode === '新增发版计划') expect(savedTargets[0]).toMatchObject({ upgrade_content: messages.join('\n\n') })
+    if (mode === '新增发版计划') {
+      expect(saved).toEqual([])
+      expect(savedTargets[0]).toMatchObject({ version: { number: '1.2.3' }, upgrade_content: messages.join('\n\n') })
+    } else {
+      expect(saved).toEqual([{ number: '1.2.3', branch: branch.name, sha: branch.sha, tag: tag.name, tag_sha: tag.sha }])
+    }
   })
 }
 
-test('路局发版计划显示当前版本并可省略 GitLab 引用，升级内容保留换行', async ({ page }) => {
+test('路局发版计划默认全选并校验发版配置，升级内容保留换行', async ({ page }) => {
   const sites = Object.fromEntries(Array.from({ length: 18 }, (_, index) => [`site-${index}`, `路局 ${index + 1}`]))
   const saved: Record<string, unknown>[] = []
   const content = '更新运行配置\n补充数据库索引'
   await page.route('**/api/**', route => {
     const request = route.request(), { pathname } = new URL(request.url())
-    if (pathname.endsWith('/auth/me')) return route.fulfill({ json: { user: { id: 42, display_name: '管理员', roles: ['admin'] }, csrf_token: 'test' } })
+    if (pathname.endsWith('/auth/me')) return route.fulfill({ json: { user: { id: 42, display_name: '管理员', roles: ['admin'], superuser: true, pages: ['deployments-plans'] }, csrf_token: 'test' } })
     if (pathname.endsWith('/deployments/overview')) return route.fulfill({ json: {
       projects: [{ id: 1, name: '路局项目', level: 'regional', network: 'internal', sites: Object.keys(sites) }],
       history_projects: [], sites, networks: { internal: '内服网' },
       targets: [{ project_id: 1, site: 'site-0', current: { version: { number: '1.0.0' } }, planned: { version: { number: '9.0.0' } } }],
     } })
+    if (pathname.endsWith('/release-config')) return route.fulfill({ json: { source: { name: 'dev' }, target: { name: 'main' } } })
     if (request.method() === 'POST') {
       saved.push(request.postDataJSON())
       if (pathname.endsWith('/versions')) return route.fulfill({ json: { id: 2, ...saved.at(-1) } })
@@ -176,15 +176,15 @@ test('路局发版计划显示当前版本并可省略 GitLab 引用，升级内
     if (pathname.endsWith('/notifications/unread')) return route.fulfill({ json: { count: 0 } })
     return route.fulfill({ json: [] })
   })
-  await page.goto('/deployments')
-  await page.getByRole('button', { name: '发版计划', exact: true }).click()
+  await page.goto('/deployments/plans')
   await page.getByRole('button', { name: '新增发版计划', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '新增发版计划' })
+  await dialog.getByRole('combobox', { name: '项目', exact: true }).selectOption('1')
   const rooms = dialog.getByRole('group', { name: '部署机房' })
   await expect(rooms.getByRole('checkbox')).toHaveCount(18)
   await expect(rooms.getByText('1.0.0', { exact: true })).toBeVisible()
   await expect(rooms.getByText('9.0.0', { exact: true })).toHaveCount(0)
-  await rooms.getByRole('checkbox', { name: /路局 1 1\.0\.0/ }).check()
+  await expect(rooms.locator('input:checked')).toHaveCount(18)
   const version = dialog.getByLabel('版本号', { exact: true })
   const plannedDate = dialog.getByLabel('计划日期（北京时间）', { exact: true })
   await version.fill('1.1.0')
@@ -193,8 +193,7 @@ test('路局发版计划显示当前版本并可省略 GitLab 引用，升级内
   await dialog.getByLabel('升级内容').fill(content)
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
   await expect(dialog).toBeHidden()
-  expect(saved[0]).toMatchObject({ number: '1.1.0', branch: null, tag: null })
-  expect(saved[1]).toMatchObject({ version_id: 2, sites: ['site-0'], scheduled_at: '2026-12-03T00:00:00+08:00', upgrade_content: content })
+  expect(saved[0]).toMatchObject({ version: { number: '1.1.0' }, sites: Object.keys(sites), scheduled_at: '2026-12-03T00:00:00+08:00', upgrade_content: content })
 })
 
 test('发版管理二级菜单分开计划编辑、备忘卡片和发版结果', async ({ page }) => {

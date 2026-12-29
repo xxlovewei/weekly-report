@@ -72,10 +72,14 @@ class TargetsInput(Input):
     sites: list[str] = Field(min_length=1, max_length=18)
 
 
-class PlansInput(TargetsInput):
-    version_id: int | None = None
-    version: VersionInput | None = None
-    ensure_tag: bool = False
+class PlanVersionInput(Input):
+    number: VersionNumber
+
+
+class PlansInput(Input):
+    project_id: int
+    sites: list[str] = Field(min_length=1, max_length=18)
+    version: PlanVersionInput
     scheduled_at: AwareDatetime
     upgrade_content: str = ""
 
@@ -525,16 +529,12 @@ def append_candidates(plan, candidates, seen):
 
 @router.post("/plans", status_code=201)
 def create_plans(data: PlansInput, actor=Depends(admin), db: Session = Depends(get_db)):
-    if (data.version is None) == (data.version_id is None):
-        raise HTTPException(422, "请选择已有版本或登记新版本")
-    # 新版本与所有机房计划共用事务，任一校验失败一起回滚。
-    version = None
-    if data.version is not None:
-        if not actor.access.can("deployments-overview:version"):
-            raise HTTPException(403, "没有登记版本的权限")
-        version = register_version(db, data.project_id, data.version, created_with_plan=True)
-    else:
-        lock_task_changes(db)
+    if not actor.access.can("deployments-overview:version"):
+        raise HTTPException(403, "没有登记版本的权限")
+    if not actor.access.can("deployments-overview:tag"):
+        raise HTTPException(403, "没有创建 GitLab 标签的权限")
+    # 仅接收版本号，分支和标签由服务端根据当前项目配置确定。
+    version = register_version(db, data.project_id, VersionInput(number=data.version.number), created_with_plan=True)
     project, sites, version = checked_targets(db, data, version)
     rows = []
     for site in sites:
@@ -547,11 +547,12 @@ def create_plans(data: PlansInput, actor=Depends(admin), db: Session = Depends(g
                        scheduled_at=data.scheduled_at, upgrade_content=data.upgrade_content, status="draft")
         append_candidates(row, memo_candidates(db, row), set())
         rows.append(row)
-    # 所有机房校验通过后再写入仓库。
-    if data.ensure_tag and not version.tag:
-        tag = gitlab.release_tag(project, f"v{version.number}")
-        version.tag, version.tag_sha, version.tag_url = tag["name"], tag["sha"], tag["url"]
+    # 先验证所有计划能入库，合并或打标失败则回滚本次版本和计划。
     db.add_all(rows)
+    db.flush()
+    head, tag = gitlab.plan_release(project, f"v{version.number}", can_merge=actor.access.can("deployments-overview:merge"))
+    version.branch, version.sha, version.branch_url = head["name"], head["sha"], head["url"]
+    version.tag, version.tag_sha, version.tag_url = tag["name"], tag["sha"], tag["url"]
     db.commit()
     return [plan_json(row) for row in rows]
 

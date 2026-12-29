@@ -210,3 +210,41 @@ def test_release_tag_uses_release_head(repository):
     calls = repository([404, head, head, ref("v1.2.3", TARGET_SHA)])
     assert gitlab.release_tag(project, "v1.2.3")["sha"] == TARGET_SHA
     assert calls[-1][3] == {"tag_name": "v1.2.3", "ref": TARGET_SHA}
+
+
+def test_plan_release(repository):
+    project = SimpleNamespace(**vars(PROJECT), development_branch="dev", release_branch="main")
+    source, target = ref("dev", SOURCE_SHA), ref("main", TARGET_SHA)
+    tag = ref("v1.2.3", TARGET_SHA)
+
+    calls = repository([tag])
+    with pytest.raises(HTTPException, match="已存在"):
+        gitlab.plan_release(project, tag["name"], can_merge=True)
+    assert len(calls) == 1 and calls[0][1] == "GET"
+
+    # 相同提交、已包含开发分支这两种情况都直接打标。
+    for checks in ([ref("dev", TARGET_SHA), target], [source, target, {"commits": []}]):
+        calls = repository([404, *checks, target, tag])
+        head, created = gitlab.plan_release(project, tag["name"], can_merge=True)
+        assert head["sha"] == created["sha"] == TARGET_SHA
+        assert [path for path, method, *_ in calls if method != "GET"] == ["/repository/tags"]
+
+    checks = [404, source, target, {"commits": [{"id": SOURCE_SHA}]}, source, target, {"iid": 17}]
+    repository(checks[:4])
+    with pytest.raises(HTTPException, match="没有合并"):
+        gitlab.plan_release(project, tag["name"], can_merge=False)
+
+    calls = repository([*checks, {"has_conflicts": True}, {"state": "closed"}])
+    with pytest.raises(HTTPException, match="合并冲突"):
+        gitlab.plan_release(project, tag["name"], can_merge=True)
+    assert all(path != "/repository/tags" for path, *_ in calls)
+
+    merged = ref("main", SOURCE_SHA)
+    calls = repository([*checks, {"detailed_merge_status": "mergeable"}, {"state": "merged"},
+                        merged, merged, ref(tag["name"], SOURCE_SHA)])
+    head, created = gitlab.plan_release(project, tag["name"], can_merge=True)
+    assert head["sha"] == created["sha"] == calls[-1][-1]["ref"] == SOURCE_SHA
+
+    repository([404, ref("dev", TARGET_SHA), target, target, 400, tag])
+    with pytest.raises(HTTPException, match="已存在"):
+        gitlab.plan_release(project, tag["name"], can_merge=True)

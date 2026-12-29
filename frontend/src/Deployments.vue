@@ -464,16 +464,22 @@ async function mergeBranches() {
     repositoryFeedback.value = `已合并 ${source.name} → ${target.name}（GitLab !${result.iid}）`
   })
 }
-function createTag(name: string) {
-  return run(async () => {
-    tag.value = await api<GitLabRef>(`/deployments/projects/${projectId.value}/release-tag`, 'POST', { name })
-  })
-}
 async function loadVersions(selectId?: number) {
   versions.value = []
   versionId.value = null
   resetVersion()
   if (!projectId.value) return
+  if (mode.value === 'plan') {
+    const config = await api<{ source: GitLabRef | null; target: GitLabRef | null }>(`/deployments/projects/${projectId.value}/release-config`)
+    if (!config.source || !config.target) {
+      projectId.value = null
+      window.alert('该项目尚未配置有效的开发分支和发版分支，请先完成发版配置。')
+      return
+    }
+    // 提交记录取自开发分支，保存时由后端重新读取配置。
+    branch.value = config.source
+    return
+  }
   if (mode.value === 'memo') {
     archiveOptions.value = []
     versionId.value = archived.value?.id ?? null
@@ -485,13 +491,13 @@ async function loadVersions(selectId?: number) {
   newVersion.value = !versions.value.length
 }
 function changeProject() {
-  sites.value = (mode.value === 'memo' || project.value?.sites.length === 1) ? [...(project.value?.sites || [])] : []
+  sites.value = (mode.value !== 'baseline' || project.value?.sites.length === 1) ? [...(project.value?.sites || [])] : []
   void run(() => loadVersions())
 }
 function openForm(next: FormMode, memo?: Memo) {
   mode.value = next; editingMemo.value = memo?.id ?? null
   archived.value = memo?.version ?? null
-  projectId.value = memo?.project_id ?? configured.value[0]?.id ?? null
+  projectId.value = next === 'plan' ? null : memo?.project_id ?? configured.value[0]?.id ?? null
   title.value = memo?.title || ''; notes.value = memo?.notes || ''
   keptAttachments.value = [...(memo?.attachments ?? [])]
   removedAttachmentIds.value = []
@@ -501,7 +507,7 @@ function openForm(next: FormMode, memo?: Memo) {
   sites.value = memo ? memo.targets.map(item => item.site)
     : (next === 'memo' || project.value?.sites.length === 1) ? [...(project.value?.sites || [])] : []
   timestamp.value = next === 'plan' ? dateInput(null) : ''; upgradeContent.value = ''
-  versions.value = []; versionId.value = null; newVersion.value = false; resetVersion()
+  versions.value = []; versionId.value = null; newVersion.value = next === 'plan'; resetVersion()
   editor.value?.showModal()
   void run(async () => {
     if (next !== 'memo') await loadOverview()
@@ -598,10 +604,13 @@ async function saveForm() {
         versions.value.unshift(saved); versionId.value = saved.id; newVersion.value = false
       }
       if (!newVersion.value && !versionId.value) throw new Error('请选择版本')
-      const selection = newVersion.value ? { version: newVersionPayload() } : { version_id: versionId.value }
+      const selection = baseline ? { version_id: versionId.value } : { version: { number: number.value } }
       const rows = await api<Plan[]>(`/deployments/${baseline ? 'baselines' : 'plans'}`, 'POST', {
         ...payload, ...selection, ...(baseline ? { deployed_at: datePayload(timestamp.value) }
-          : { ensure_tag: true, scheduled_at: datePayload(timestamp.value), upgrade_content: upgradeContent.value }),
+          : { scheduled_at: datePayload(timestamp.value), upgrade_content: upgradeContent.value }),
+      }).catch(cause => {
+        if (!baseline) window.alert(cause.message)
+        throw cause
       })
       await showSection('plans', baseline ? { history: 'true', project_id: projectId.value } : undefined)
       feedback.value = baseline ? `已补录 ${rows.length} 个机房的基线` : `已生成 ${rows.length} 条发版计划`
@@ -866,6 +875,7 @@ async function saveForm() {
 
       <fieldset v-if="!archived && project && project.level !== 'national'" class="release-fieldset">
         <legend>部署机房</legend>
+        <p v-if="mode === 'plan'">默认全选，将为选中的 {{ sites.length }} 个机房分别生成计划。</p>
         <div v-if="project.sites.length > 1" class="release-choice-actions">
           <button type="button" class="mini-button" :disabled="busy" @click="sites = [...project.sites]">全选</button>
           <button type="button" class="mini-button" :disabled="busy" @click="sites = []">清空</button>
@@ -919,7 +929,7 @@ async function saveForm() {
         <p class="archive-tip">若无特殊需要，请留空。系统在发版时自动归档至目标版本。</p>
       </template>
       <template v-else>
-        <div v-if="versions.length" class="release-choice-actions">
+        <div v-if="mode === 'baseline' && versions.length" class="release-choice-actions">
           <button type="button" class="mini-button" :aria-pressed="!newVersion" :disabled="busy" @click="newVersion = false">使用已有版本</button>
           <button type="button" class="mini-button" :aria-pressed="newVersion" :disabled="busy" @click="newVersion = true">登记新版本</button>
         </div>
@@ -930,9 +940,10 @@ async function saveForm() {
             <input v-model="timestamp" type="date" :required="mode === 'plan'" />
           </label>
         </div>
-        <div v-if="newVersion && projectId" class="release-form-row">
-            <GitLabRefPicker v-if="mode === 'baseline'" :key="`branch-${projectId}`" ref="branchPicker" v-model="branch" :project-id="projectId" kind="branches" :disabled="busy" />
-            <GitLabRefPicker :key="`tag-${projectId}`" ref="tagPicker" :creatable="mode === 'plan'" :placeholder="mode === 'plan' ? 'v' + (number || '{x.x.x}') : undefined" @create="createTag" v-model="tag" :project-id="projectId" kind="tags" :disabled="busy" />
+        <label v-if="mode === 'plan'">GitLab 标签<input :value="number ? 'v' + number : ''" placeholder="v{x.x.x}" readonly /></label>
+        <div v-else-if="newVersion && projectId" class="release-form-row">
+          <GitLabRefPicker :key="`branch-${projectId}`" ref="branchPicker" v-model="branch" :project-id="projectId" kind="branches" :disabled="busy" />
+          <GitLabRefPicker :key="`tag-${projectId}`" ref="tagPicker" v-model="tag" :project-id="projectId" kind="tags" :disabled="busy" />
         </div>
         <label v-if="mode === 'plan'">升级内容<textarea v-model="upgradeContent" rows="4" wrap="soft" /></label>
       </template>

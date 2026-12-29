@@ -145,7 +145,7 @@ def checked_branch(project, name, sha):
     return branch
 
 
-def create_remote_tag(project, branch, sha, name):
+def create_remote_tag(project, branch, sha, name, *, exclusive=False):
     root, token = writable_project(project)
     checked_branch(project, branch, sha)
     try:
@@ -162,6 +162,8 @@ def create_remote_tag(project, branch, sha, name):
             if error.status_code == 409:
                 raise HTTPException(409, "GitLab 无法创建标签，请检查标签名称及保护规则") from error
             raise error
+        if exclusive:
+            raise HTTPException(409, f"GitLab 标签 {name} 已存在，请核对仓库") from error
         if existing["sha"] == sha:
             return existing
         raise HTTPException(409, "同名标签已存在，并指向其他提交") from error
@@ -248,6 +250,40 @@ def merge_remote_branches(project, source, sha, target):
         except HTTPException:
             raise HTTPException(error.status_code, f"{error.detail}。请在 GitLab 核对并关闭合并请求 !{iid}") from error
         raise HTTPException(error.status_code, f"{error.detail}，本次合并请求已关闭") from error
+
+
+def plan_release(project, name, *, can_merge):
+    source, target = project.development_branch, project.release_branch
+    if not source or not target:
+        raise HTTPException(422, "请先在发版配置中设置开发分支和发版分支")
+    # 合并前查重，创建时再防止并发请求复用同名标签。
+    try:
+        gitlab_refs(project, "tags", name=name)
+    except HTTPException as error:
+        if getattr(error.__cause__, "code", None) != 404:
+            raise
+    else:
+        raise HTTPException(409, f"GitLab 标签 {name} 已存在，请更换版本号")
+
+    sha = gitlab_refs(project, "branches", name=source)["sha"]
+    head = gitlab_refs(project, "branches", name=target)
+    if sha != head["sha"]:
+        # 发版分支可能已有合并提交，此时两个 SHA 不同但开发分支没有新提交。
+        repository, token = gitlab_repository(project)
+        query = urlencode({"from": head["sha"], "to": sha})
+        try:
+            comparison, _ = read_gitlab_json(f"{repository}/compare?{query}", token)
+            if comparison.get("compare_timeout") or not isinstance(comparison.get("commits"), list):
+                raise ValueError
+        except (URLError, TimeoutError, ValueError, AttributeError) as error:
+            raise HTTPException(502, "GitLab 分支比较失败，请稍后重试") from error
+        if comparison["commits"]:
+            if not can_merge:
+                raise HTTPException(403, "没有合并 GitLab 分支的权限")
+            merge_remote_branches(project, source, sha, target)
+            head = gitlab_refs(project, "branches", name=target)
+    tag = create_remote_tag(project, target, head["sha"], name, exclusive=True)
+    return head, tag
 
 
 def release_tag(project, name):
