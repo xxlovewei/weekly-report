@@ -15,6 +15,7 @@ import MessageCenter from './MessageCenter.vue'
 import ScheduledTasks from './ScheduledTasks.vue'
 import TaskTable from './TaskTable.vue'
 import TaskBoard from './TaskBoard.vue'
+import TaskTypes from './TaskTypes.vue'
 import PlanTaskBoard from './PlanTaskBoard.vue'
 import { api, ApiError, credentialApi, newIdempotencyKey, setCsrf } from './api'
 import { addDays, mondayOf, mondayToWeekInput, todayShanghai, weekInputToMonday, weeksInRange } from './dates'
@@ -227,7 +228,6 @@ const meetingActionLabel = computed(() => todayWeeklyMeeting.value ? '修改会�
 const meetingFilter = reactive({ date_from: '', date_to: '', content: '', status: '' })
 const notice = ref(''), saveStatus = ref<'saved' | 'saving' | 'failed' | 'conflict'>('saved')
 const mutating = ref(false)
-const newCategory = ref(''), categoryDrafts = reactive<Record<number, string>>({})
 
 
 const passwordForm = reactive({ old_password: '', new_password: '', confirm_password: '' })
@@ -547,9 +547,6 @@ async function loadPage() {
     } else if (isAdmin.value && (page.value === 'task-board' || deploymentSection.value === 'memos')) {
       sidebarMembers.value = (await api<{ members: ReportTab[] }>('/work-context?section='+String(route.name))).members
       if (!sidebarMembers.value.some(member => member.id === sidebarMember.value)) sidebarMember.value = sidebarMembers.value.find(m=>m.id===user.value?.id)?.id ?? sidebarMembers.value[0]?.id ?? user.value.id
-    } else if (page.value === 'categories') {
-      categories.value = await api<Category[]>('/categories')
-      categories.value.forEach(item => { categoryDrafts[item.id] = item.name })
     } else if (page.value === 'meetings') {
       await loadMeetings()
     }
@@ -719,16 +716,6 @@ async function showLoginAfterRevocation() {
 async function changePassword() {
   if (passwordForm.new_password !== passwordForm.confirm_password) { notice.value = '两次输入的新密码不一致。'; return }
   try { await credentialApi('/auth/password', { old_password: passwordForm.old_password, new_password: passwordForm.new_password }); await showLoginAfterRevocation(); passwordForm.old_password = ''; passwordForm.new_password = ''; passwordForm.confirm_password = ''; notice.value = '密码已更新，请重新登录。' } catch (error) { showError(error) }
-}
-async function addCategory() {
-  try { await api('/categories', 'POST', { name: newCategory.value }); newCategory.value = ''; await loadPage() } catch (error) { showError(error) }
-}
-async function renameCategory(id: number) {
-  try { await api(`/categories/${id}`, 'PATCH', { name: categoryDrafts[id] }); await loadPage() } catch (error) { showError(error) }
-}
-async function deleteCategory(id: number) {
-  if (!window.confirm('删除这个任务类型？已有任务仍保留原名称。')) return
-  try { await api(`/categories/${id}`, 'DELETE'); await loadPage() } catch (error) { showError(error) }
 }
 const removeRouteGuard = router.beforeEach(async (to, from) => {
   if (!ready.value || !user.value || to.fullPath === from.fullPath) return
@@ -977,7 +964,7 @@ watch(() => user.value && !user.value.must_change_password ? user.value.id : nul
         <div v-if="!tabs.length" class="empty">暂无成员记录。</div>
         <TaskTable v-if="activeTab && reportWeekData" :tasks="reportTasks" :plan="futureReport" readonly />
       </div>
-      <section v-else-if="page === 'categories'" class="panel"><p>为自己的任务维护类型；修改或删除后，历史任务名称保持原样。系统内置类型所有人可直接选择。</p><form v-if="can('categories:create')" class="inline-form" @submit.prevent="addCategory" ><label>新任务类型<input v-model="newCategory" maxlength="100" required placeholder="例如：产品开发" /></label><button class="primary-button" type="submit">新增类型</button></form><div v-for="category in categories" :key="category.id" class="list-row"><input v-model="categoryDrafts[category.id]" :disabled="!can('categories:update')"  :aria-label="`任务类型 ${category.name}`" maxlength="100" /><button class="mini-button" type="button" v-if="can('categories:update')" @click="renameCategory(category.id)">保存名称</button><button class="mini-button danger" type="button" v-if="can('categories:delete')" @click="deleteCategory(category.id)">删除</button></div><div v-if="!categories.length" class="empty">还没有个人任务类型，可在上方新增。</div></section>
+      <TaskTypes v-else-if="page === 'categories'" :key="user.id" :admin="user.role === 'admin' || !!user.superuser" />
       <section v-else-if="page === 'meetings'" class="meetings-page">
         <div v-if="targetMeeting" class="section-head"><button class="secondary-button" type="button" @click="searchMeetings">返回会议列表</button></div>
         <form v-else class="meeting-filters panel" @submit.prevent="searchMeetings"><label>开始日期<input v-model="meetingFilter.date_from" type="date" /></label><label>结束日期<input v-model="meetingFilter.date_to" type="date" /></label><label>会议内容<input v-model="meetingFilter.content" placeholder="模糊搜索" /></label><label>完成状态<select v-model="meetingFilter.status"><option value="">全部</option><option v-for="status in taskStatuses" :key="status" :value="status">{{ status }}</option><option value="未开始">未开始</option></select></label><button class="secondary-button" type="submit">查询</button><button class="primary-button" type="button" v-if="can('meetings:create')" @click="openMeeting()">＋ 新增会议记录</button></form><div class="meeting-list"><article v-for="item in visibleMeetings" :key="item.id" class="meeting-card"><div class="meeting-card-head"><div><strong>{{ item.meeting_date }}</strong><span>{{ item.meeting_type }}</span><small class="meeting-person">创建人：{{ item.creator?.display_name || '未知' }}</small><small class="meeting-person">更新人：{{ item.updaters.map(person => person.display_name).join('、') || '暂无' }}</small></div><div class="top-actions"><button class="mini-button" type="button" v-if="can('meetings:update')" @click="openMeeting(item)">编辑</button><button class="mini-button danger" type="button" v-if="can('meetings:delete')" @click="removeMeeting(item)">删除</button></div></div><p class="preline">{{ item.content }}</p><div v-if="item.needs_follow_up" class="meeting-tasks"><strong>跟踪任务</strong><div v-for="task in item.tasks" :key="task.id" class="meeting-task-line"><span class="preline">{{ task.position }}. {{ task.name }}</span>

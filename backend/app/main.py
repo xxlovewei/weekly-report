@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pwdlib import PasswordHash
-from sqlalchemy import delete, select, update, func, text
+from sqlalchemy import delete, or_, select, update, func, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, object_session
@@ -19,7 +19,6 @@ app = FastAPI(title="周报", docs_url="/api/docs", openapi_url="/api/openapi.js
 hasher = PasswordHash.recommended()
 STATUSES = {"已完成", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%", "5%"}
 BUG_TASK_TYPE = "改bug"
-SHARED_TYPES = {"开发相关", BUG_TASK_TYPE, "联调联试", "数据处理", "运维相关", "开会", "其他", "发版检查"}
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 COOKIE_PATH = os.getenv("COOKIE_PATH", "/")
 SESSION_LIFETIME = timedelta(days=7)
@@ -74,6 +73,10 @@ class ResetPassword(Input):
 
 class CategoryInput(Input):
     name: str = Field(min_length=1, max_length=100)
+    is_public: bool = False
+
+class CategoryOrderInput(Input):
+    ids: list[int] = Field(min_length=1, max_length=500)
 
 class TaskPatch(Input):
     category_name: str | None = Field(default=None, max_length=100)
@@ -479,39 +482,114 @@ def reset_password(user_id: int, encrypted: EncryptedCredentials, _: User = Depe
     db.execute(delete(LoginSession).where(LoginSession.user_id == user.id)); db.commit()
     return {"ok": True}
 
+def category_json(row: Category):
+    return {"id": row.id, "name": row.name, "is_public": row.is_public}
+
 @app.get("/api/categories")
 def categories(user_id: int | None = None, auth=Depends(active_session), db: Session = Depends(get_db)):
     owner = work_owner(db, auth[0], user_id)
-    return [{"id": c.id, "name": c.name} for c in db.scalars(select(Category).where(Category.user_id == owner).order_by(Category.name)).all()]
+    rows = db.scalars(
+        select(Category)
+        .where(or_(Category.is_public.is_(True), Category.user_id == owner))
+        .order_by(Category.is_public.desc(), Category.position, Category.id)
+    ).all()
+    return [category_json(c) for c in rows]
 
 def validate_task_type(db: Session, owner: int, category_name: str):
-    if category_name not in SHARED_TYPES and not db.scalar(select(Category.id).where(Category.user_id == owner, Category.name == category_name)):
+    if not db.scalar(
+        select(Category.id).where(
+            Category.name == category_name,
+            or_(Category.is_public.is_(True), Category.user_id == owner),
+        )
+    ):
         raise HTTPException(422, "请选择当前可用的任务类型")
+
+def default_task_type(db: Session, owner: int):
+    names = list(db.scalars(
+        select(Category.name).where(or_(Category.is_public.is_(True), Category.user_id == owner))
+    ).all())
+    return "其他" if "其他" in names else (names[0] if names else "")
+
+def require_public_category_admin(actor: User):
+    if not actor.has_role("admin"):
+        raise HTTPException(403, "只有管理员可以维护公共任务类型")
+
+def category_name_taken(db: Session, *, name: str, is_public: bool, owner: int | None, exclude_id: int | None = None):
+    query = select(Category.id).where(Category.name == name, Category.is_public.is_(is_public))
+    query = query.where(Category.user_id.is_(None)) if is_public else query.where(Category.user_id == owner)
+    if exclude_id is not None:
+        query = query.where(Category.id != exclude_id)
+    return db.scalar(query) is not None
+
+def next_category_position(db: Session, *, is_public: bool, owner: int | None):
+    query = select(func.coalesce(func.max(Category.position), -1) + 1).where(Category.is_public.is_(is_public))
+    query = query.where(Category.user_id.is_(None)) if is_public else query.where(Category.user_id == owner)
+    return db.scalar(query)
 
 @app.post("/api/categories", status_code=201)
 def add_category(data: CategoryInput, auth=Depends(active_session), db: Session = Depends(get_db)):
-    user_id = auth[0].id
-    if db.scalar(select(Category.id).where(Category.user_id == user_id, Category.name == data.name)):
+    actor = auth[0]
+    if data.is_public:
+        require_public_category_admin(actor)
+    if category_name_taken(db, name=data.name, is_public=data.is_public, owner=None if data.is_public else actor.id):
         raise HTTPException(409, "任务类型已存在")
-    row = Category(user_id=user_id, name=data.name); db.add(row)
+    row = Category(
+        user_id=None if data.is_public else actor.id,
+        name=data.name,
+        is_public=data.is_public,
+        position=next_category_position(db, is_public=data.is_public, owner=None if data.is_public else actor.id),
+    )
+    db.add(row)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "任务类型已存在")
     db.refresh(row)
-    return {"id": row.id, "name": row.name}
+    return category_json(row)
 
-def own_category(db: Session, category_id: int, user_id: int):
+def editable_category(db: Session, category_id: int, actor: User):
     row = db.get(Category, category_id)
-    if not row or row.user_id != user_id:
+    if not row:
+        raise HTTPException(404, "任务类型不存在")
+    if row.is_public:
+        require_public_category_admin(actor)
+        return row
+    if row.user_id != actor.id:
         raise HTTPException(404, "任务类型不存在")
     return row
 
+@app.put("/api/categories/order")
+def reorder_categories(data: CategoryOrderInput, auth=Depends(active_session), db: Session = Depends(get_db)):
+    actor = auth[0]
+    if len(data.ids) != len(set(data.ids)):
+        raise HTTPException(422, "任务类型排序无效")
+    rows = list(db.scalars(select(Category).where(Category.id.in_(data.ids))).all())
+    by_id = {row.id: row for row in rows}
+    if len(by_id) != len(data.ids):
+        raise HTTPException(404, "任务类型不存在")
+    first = by_id[data.ids[0]]
+    if first.is_public:
+        require_public_category_admin(actor)
+        scope_ids = set(db.scalars(select(Category.id).where(Category.is_public.is_(True))).all())
+    else:
+        if first.user_id != actor.id:
+            raise HTTPException(404, "任务类型不存在")
+        scope_ids = set(db.scalars(
+            select(Category.id).where(Category.is_public.is_(False), Category.user_id == actor.id)
+        ).all())
+    if set(data.ids) != scope_ids:
+        raise HTTPException(409, "任务类型列表已更新，请刷新后重试")
+    for position, category_id in enumerate(data.ids):
+        by_id[category_id].position = position
+    db.commit()
+    return {"ok": True}
+
 @app.patch("/api/categories/{category_id}")
 def edit_category(category_id: int, data: CategoryInput, auth=Depends(active_session), db: Session = Depends(get_db)):
-    row = own_category(db, category_id, auth[0].id)
-    if db.scalar(select(Category.id).where(Category.user_id == auth[0].id, Category.name == data.name, Category.id != category_id)):
+    actor = auth[0]
+    row = editable_category(db, category_id, actor)
+    if category_name_taken(db, name=data.name, is_public=row.is_public, owner=row.user_id, exclude_id=category_id):
         raise HTTPException(409, "任务类型已存在")
     row.name = data.name
     try:
@@ -519,11 +597,11 @@ def edit_category(category_id: int, data: CategoryInput, auth=Depends(active_ses
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "任务类型已存在")
-    return {"id": row.id, "name": row.name}
+    return category_json(row)
 
 @app.delete("/api/categories/{category_id}")
 def remove_category(category_id: int, auth=Depends(active_session), db: Session = Depends(get_db)):
-    db.delete(own_category(db, category_id, auth[0].id)); db.commit()
+    db.delete(editable_category(db, category_id, auth[0])); db.commit()
     return {"ok": True}
 
 @app.get("/api/weeks/{week_start}")
@@ -570,7 +648,7 @@ def add_task(week_start: str, revision: int, idempotency_key: str | None = Heade
     row = checked_week(db, auth[0], week_start, revision)
     db.execute(update(Task).where(Task.week_id == row.id).values(position=Task.position + 1))
     # 新增的周任务与同步创建的看板卡片共用默认类型。
-    create_card_for_detail(db, row, Task(week_id=row.id, position=1, task_group="", category_name="其他"))
+    create_card_for_detail(db, row, Task(week_id=row.id, position=1, task_group="", category_name=default_task_type(db, row.user_id)))
     return finish(db, auth[0].id, idempotency_key, operation, work_week_json(db, row))
 
 def own_task(db: Session, task_id: int, week_id: int):

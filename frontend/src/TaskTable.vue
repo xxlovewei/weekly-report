@@ -8,7 +8,6 @@ import TaskActions from './TaskActions.vue'
 import ReviewIssueDialog from './ReviewIssueDialog.vue'
 import DeploymentTaskIcon from './DeploymentTaskIcon.vue'
 import DeploymentCheckDialog from './DeploymentCheckDialog.vue'
-import { sharedTaskTypes } from './taskTypes'
 import type { Category, Task, TaskField } from './types'
 const props = defineProps<{ tasks: Task[]; categories?: Category[]; readonly?: boolean; editable?:boolean; deletable?:boolean; delegated?: boolean; workView?: boolean; busy?: boolean; targetTask?: number | null; plan?: boolean; isCurrentWeek?: boolean }>()
 const emit = defineEmits<{ edit: [id: number, patch: Partial<TaskField>]; duplicate: [id: number]; remove: [id: number]; reorder: [ids: number[]]; transfer: [id: number, userId: number] }>()
@@ -24,7 +23,7 @@ watch(() => props.busy, busy => {
   if (!busy && keyboardHandle) { keyboardHandle.focus(); keyboardHandle = null }
 }, { flush: 'post' })
 
-const taskTypes = computed(() => [...sharedTaskTypes, ...(props.categories || []).map(c => c.name).filter(name => !sharedTaskTypes.includes(name))])
+const taskTypes = computed(() => [...new Set((props.categories || []).map(c => c.name))])
 const progressLabel = computed(() => props.plan ? '计划任务进展' : '本周任务进展')
 const days = ['一','二','三','四','五','六','日']
 function toggle(task: Task, day: number) { emit('edit', task.id, { work_days: task.work_days.includes(day) ? task.work_days.filter(x => x !== day) : [...task.work_days, day].sort() }) }

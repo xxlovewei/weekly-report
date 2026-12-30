@@ -290,6 +290,7 @@ test('三个看板栏目随窗口限高，卡片列表独立滚动', async ({ pa
       return route.fulfill({ json: { ...tasks[0], ...fields, review_issue_id: null, id: 100, position: -1, revision: 1 } })
     }
     if (pathname.endsWith('/reviews/issues/1')) return route.fulfill({ status: 404, json: { detail: '审查问题不存在' } })
+    if (pathname.endsWith('/categories')) return route.fulfill({ json: [{ id: 1, name: '其他', is_public: true }] })
     return route.fulfill({ json: [] })
   })
   await page.goto('/task-board')

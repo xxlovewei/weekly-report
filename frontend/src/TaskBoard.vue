@@ -10,7 +10,6 @@ import ReviewIssueDialog from './ReviewIssueDialog.vue'
 import DeploymentCheckDialog from './DeploymentCheckDialog.vue'
 import DeploymentTaskIcon from './DeploymentTaskIcon.vue'
 import { taskStatuses } from './taskStatuses'
-import { sharedTaskTypes } from './taskTypes'
 import type { Category, MeetingPerson, TaskPriority, WeekData } from './types'
 
 const columns = [
@@ -83,7 +82,7 @@ const shownReminders = new Set<number>()
 let createRequest: { body: string; key: string } | null = null
 let copyRequest: { cardId: number; key: string } | null = null
 let transferRequest: { recipient: number; key: string } | null = null
-const options = computed(() => [...new Set([...sharedTaskTypes, ...categories.value.map(category => category.name)])])
+const options = computed(() => [...new Set(categories.value.map(category => category.name))])
 const grouped = computed(() => columns.map(column => ({
   ...column, cards: cards.value.filter(card => card.state === column.state)
     .sort((left, right) => left.position - right.position || left.id - right.id),
@@ -245,7 +244,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [types] = await Promise.all([api<Category[]>('/categories'), refreshBoard()])
+    const [types] = await Promise.all([api<Category[]>(`/categories${props.memberId ? `?user_id=${props.memberId}` : ''}`), refreshBoard()])
     categories.value = types
   } catch (cause) {
     error.value = message(cause)
@@ -365,7 +364,8 @@ function open(nextAction: Dialog) {
   formError.value = ''
   if (nextAction.kind === 'edit') {
     const card = nextAction.card
-    Object.assign(form, { name: card?.name ?? '', category_name: card?.category_name ?? '其他', priority: card?.priority ?? '低', notes: card?.notes ?? '' })
+    const defaultCategory = options.value.includes('其他') ? '其他' : options.value[0] ?? ''
+    Object.assign(form, { name: card?.name ?? '', category_name: card?.category_name ?? defaultCategory, priority: card?.priority ?? '低', notes: card?.notes ?? '' })
     estimatedDays.value = card?.estimated_days ?? ''
     createRequest = null
   }

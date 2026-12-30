@@ -28,7 +28,7 @@ bind(
     "categories",
     view="categories",
     create="add_category",
-    update="edit_category",
+    update="edit_category reorder_categories",
     delete="remove_category",
 )
 bind(

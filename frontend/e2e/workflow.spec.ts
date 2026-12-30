@@ -80,8 +80,10 @@ test('管理员与普通用户完成周报流程', async ({ page, context }) => 
   await page.getByRole('button', { name: /任务类型/ }).click()
   const categoryName = `研发 ${Date.now()}`
   await page.getByPlaceholder('例如：产品开发').fill(categoryName)
-  await page.getByRole('button', { name: '新增类型' }).click()
-  await expect(page.getByRole('textbox', { name: `任务类型 ${categoryName}` })).toBeVisible()
+  await page.getByRole('button', { name: '新增个人类型' }).click()
+  await expect(page.getByRole('list', { name: '个人类型' }).getByRole('button', { name: categoryName, exact: true })).toBeVisible()
+  await expect(page.getByRole('list', { name: '公共类型' }).getByText('其他', { exact: true })).toBeVisible()
+  await expect(page.getByRole('list', { name: '公共类型' }).getByRole('button', { name: /删除任务类型/ })).toHaveCount(0)
   await page.getByRole('button', { name: /本周工作/ }).click()
   await expect(page.getByRole('button', { name: '新增任务' })).toBeEnabled()
   await expect(page.getByText('✓ 已保存')).toBeVisible()

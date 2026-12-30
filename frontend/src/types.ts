@@ -1,6 +1,6 @@
 export type UserRole = string
 export interface User { pages?:string[]; permissions?:string[]; delegated?:string[]; superuser?:boolean; navigation?:{code:string;page:string|null;name:string;parent:string|null;icon:string}[]; id: number; username: string; display_name: string; role: UserRole; roles?: UserRole[]; is_active: boolean; status: '正常' | '锁定'; must_change_password: boolean }
-export interface Category { id: number; name: string }
+export interface Category { id: number; name: string; is_public: boolean }
 export type TaskPriority = '高' | '中' | '低'
 export interface Task { id: number; board_task_id?: number | null; meeting_task_id?: number | null; meeting_id?: number | null; meeting_date?: string | null; name_locked?: boolean; has_history?: boolean; review_issue_id?: number | null; deployment_plan_id?: number | null; deployment_archived?: boolean; position: number; category_name: string | null; task_group: string; description: string; status: string | null; priority?: TaskPriority | null; transferred_by?: string | null; work_days: number[]; notes: string }
 export interface WeekData { revision: number; tasks: Task[]; plans?: Task[]; no_source?: boolean }

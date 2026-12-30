@@ -128,6 +128,50 @@ def test_categories_snapshot_ownership_and_reset(monkeypatch):
     assert alice.get("/api/auth/me").status_code == 401
     assert credential_post(TestClient(app), "/api/auth/login", {"username":"alice","password":PASSWORD}).status_code == 401
 
+def test_public_categories_admin_crud_and_readonly_for_users():
+    admin = client("admin")
+    alice = client("alice")
+    bob = client("bob")
+    seeded = {"开发相关", "改bug", "联调联试", "数据处理", "运维相关", "开会", "其他", "发版检查"}
+    public = alice.get("/api/categories").json()
+    assert seeded <= {c["name"] for c in public if c["is_public"]}
+    assert alice.post("/api/categories", json={"name": "公共类型甲", "is_public": True}).status_code == 403
+    created = admin.post("/api/categories", json={"name": "公共类型甲", "is_public": True})
+    assert created.status_code == 201 and created.json()["is_public"] is True
+    public_id = created.json()["id"]
+    assert admin.post("/api/categories", json={"name": "公共类型甲", "is_public": True}).status_code == 409
+    assert any(c["id"] == public_id for c in bob.get("/api/categories").json())
+    assert alice.patch(f"/api/categories/{public_id}", json={"name": "被篡改"}).status_code == 403
+    assert alice.delete(f"/api/categories/{public_id}").status_code == 403
+    renamed = admin.patch(f"/api/categories/{public_id}", json={"name": "公共类型乙"})
+    assert renamed.status_code == 200 and renamed.json() == {"id": public_id, "name": "公共类型乙", "is_public": True}
+    assert admin.delete(f"/api/categories/{public_id}").status_code == 200
+    assert all(c["id"] != public_id for c in bob.get("/api/categories").json())
+    personal = alice.post("/api/categories", json={"name": "个人类型"}).json()
+    assert personal["is_public"] is False
+    assert all(c["id"] != personal["id"] for c in bob.get("/api/categories").json())
+    assert any(c["id"] == personal["id"] for c in alice.get("/api/categories").json())
+
+def test_category_order_and_reorder_permissions():
+    admin, alice, bob = client("admin"), client("alice"), client("bob")
+    public_ids = [item["id"] for item in alice.get("/api/categories").json() if item["is_public"]]
+    reversed_ids = list(reversed(public_ids))
+    assert alice.put("/api/categories/order", json={"ids": reversed_ids}).status_code == 403
+    assert admin.put("/api/categories/order", json={"ids": reversed_ids}).status_code == 200
+    assert [item["id"] for item in bob.get("/api/categories").json() if item["is_public"]] == reversed_ids
+    assert admin.put("/api/categories/order", json={"ids": reversed_ids[:2]}).status_code == 409
+    assert admin.put("/api/categories/order", json={"ids": [reversed_ids[0], reversed_ids[0]]}).status_code == 422
+    first = alice.post("/api/categories", json={"name": "个人甲"}).json()
+    second = alice.post("/api/categories", json={"name": "个人乙"}).json()
+    personal_ids = [second["id"], first["id"]]
+    assert bob.put("/api/categories/order", json={"ids": personal_ids}).status_code == 404
+    assert alice.put("/api/categories/order", json={"ids": personal_ids}).status_code == 200
+    mine = alice.get("/api/categories").json()
+    assert [item["id"] for item in mine if not item["is_public"]] == personal_ids
+    assert [item["id"] for item in mine if item["is_public"]] == reversed_ids
+    third = alice.post("/api/categories", json={"name": "个人丙"}).json()
+    assert [item["id"] for item in alice.get("/api/categories").json() if not item["is_public"]] == personal_ids + [third["id"]]
+
 def test_task_order_copy_revision_and_idempotency(monkeypatch):
     monkeypatch.setattr("app.main.current_work_week", lambda: date.fromisoformat("2026-10-05"))
     alice = client("alice")

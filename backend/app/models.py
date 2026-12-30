@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, ForeignKey, Integer, JSON, Numeric, String, Table, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Table, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy import event
 from . import access_schema
@@ -71,12 +71,29 @@ class ScheduledTask(Base):
     enabled: Mapped[bool] = mapped_column(Boolean)
     interval_minutes: Mapped[int] = mapped_column(Integer)
 
+DEFAULT_PUBLIC_CATEGORIES = ("开发相关", "改bug", "联调联试", "数据处理", "运维相关", "开会", "其他", "发版检查")
+
+
 class Category(Base):
     __tablename__ = "categories"
-    __table_args__ = (UniqueConstraint("user_id", "name"),)
+    __table_args__ = (
+        Index("uq_categories_public_name", "name", unique=True, postgresql_where=text("is_public")),
+        Index("uq_categories_personal_name", "user_id", "name", unique=True, postgresql_where=text("NOT is_public")),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
     name: Mapped[str] = mapped_column(String(100))
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+
+
+@event.listens_for(Category.__table__, "after_create")
+def seed_public_categories(target, connection, **kw):
+    connection.execute(
+        target.insert(),
+        [{"user_id": None, "name": name, "is_public": True, "position": index}
+         for index, name in enumerate(DEFAULT_PUBLIC_CATEGORIES)],
+    )
 
 class Week(Base):
     __tablename__ = "weeks"
