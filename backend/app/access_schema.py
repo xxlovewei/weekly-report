@@ -15,7 +15,6 @@ MENUS = {
     "deployments-plans": "发版计划",
     "deployments-memos": "发版备忘",
     "ops": "运维管理",
-    "review-config": "审查配置",
     "scheduled-tasks": "定时任务",
     "system": "系统管理",
     "users": "用户管理",
@@ -23,12 +22,13 @@ MENUS = {
     "menus": "菜单管理",
     "roles": "角色管理",
     "permissions": "权限管理",
+    "review-config": "审查配置",
     "messages": "消息中心",
 }
 GROUPS = {
     "deployments": list(MENUS)[8:11],
-    "ops": ["review-config", "scheduled-tasks"],
-    "system": ["users", "departments", "menus", "roles", "permissions"],
+    "ops": ["scheduled-tasks"],
+    "system": ["users", "departments", "menus", "roles", "permissions", "review-config"],
 }
 LABELS = dict(
     view="查看",
@@ -141,9 +141,9 @@ def install(conn):
                     m=key,
                 ),
             )
-            # 旧管理员保留业务与用户管理，系统配置仅初始授予超级管理员。
+            # 旧管理员保留业务、用户管理与审查配置，其余系统配置仅初始授予超级管理员。
             for role in ("super", "admin", "user"):
-                if role == "admin" and parent == "system" and key != "users":
+                if role == "admin" and parent == "system" and key not in ("users", "review-config"):
                     continue
                 if role == "user" and (
                     parent in ("system", "ops")
