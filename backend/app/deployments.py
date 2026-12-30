@@ -616,8 +616,8 @@ def list_plans(project_id: int | None = None, site: str | None = None, network: 
                           (DeploymentPlan.network, network), (DeploymentPlan.status, status)):
         if value is not None:
             filters.append(column == value)
-    if version:
-        filters.append(DeploymentPlan.version.has(DeploymentVersion.number == version.strip()))
+    if version and version.strip():
+        filters.append(DeploymentPlan.version.has(DeploymentVersion.number.ilike(f"%{version.strip()}%")))
     if start:
         filters.append(list_date >= datetime.combine(start, time.min, tzinfo=SHANGHAI))
     if end:

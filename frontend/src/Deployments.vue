@@ -234,13 +234,25 @@ async function showSection(next: DeploymentSection, query?: LocationQueryRaw) {
   await nextTick()
   await loadRoute(true)
 }
+let planSearchTimer: number | undefined
 function searchPlans() {
+  window.clearTimeout(planSearchTimer)
+  planSearchTimer = undefined
+  if (busy.value) {
+    planSearchTimer = window.setTimeout(searchPlans, 150)
+    return
+  }
   const hasOpen = planScopes.value.includes('open'), hasHistory = planScopes.value.includes('history')
   const query = Object.fromEntries(filterKeys.filter(key => planFilters[key]).map(key => [key, planFilters[key]]))
   // 旧历史链接只传 history=true 时继续显示历史记录。
   if (hasHistory) query.history = 'true'
   if (hasOpen === hasHistory) query.include_open = String(hasOpen)
   void run(() => showSection('plans', query))
+}
+// 版本号输入时防抖查询，其余筛选条件变更后立即查询。
+function schedulePlanSearch() {
+  window.clearTimeout(planSearchTimer)
+  planSearchTimer = window.setTimeout(searchPlans, 300)
 }
 function goToPlanPage(page: number) {
   void run(() => showSection('plans', { ...route.query, page: page > 1 ? page : undefined }))
@@ -279,6 +291,10 @@ watch([listKey, routePlan, busy], () => {
   if (!busy.value && (listKey.value !== loadedList || routePlan.value !== handledPlan)) {
     void run(() => loadRoute())
   }
+})
+watch(tab, () => {
+  window.clearTimeout(planSearchTimer)
+  planSearchTimer = undefined
 })
 
 function setDetail(value: Detail, keepSelection = false) {
@@ -698,14 +714,13 @@ async function saveForm() {
           <label><input v-model="planScopes" type="checkbox" value="open" :disabled="busy" @change="searchPlans" />待执行</label>
           <label><input v-model="planScopes" type="checkbox" value="history" :disabled="busy" @change="searchPlans" />发版历史</label>
         </fieldset>
-        <label>项目<select v-model="planFilters.project_id"><option value="">全部项目</option><option v-for="[id, name] in planProjects" :key="id" :value="String(id)">{{ name }}</option></select></label>
-        <label>机房<select v-model="planFilters.site"><option value="">全部机房</option><option v-for="[id, name] in siteEntries" :key="id" :value="id">{{ name }}</option></select></label>
-        <label>网络<select v-model="planFilters.network"><option value="">全部网络</option><option v-for="(name, id) in overview.networks" :key="id" :value="id">{{ name }}</option></select></label>
-        <label>发版状态<select v-model="planFilters.status"><option value="">全部状态</option><option v-for="state in planStatuses" :key="state" :value="state">{{ states[state] }}</option></select></label>
-        <label>版本号<input v-model.trim="planFilters.version" placeholder="x.x.x" /></label>
-        <label>起始日期<input v-model="planFilters.start" type="date" :max="planFilters.end || undefined" /></label>
-        <label>截止日期<input v-model="planFilters.end" type="date" :min="planFilters.start || undefined" /></label>
-        <button class="secondary-button" :disabled="busy">查询</button>
+        <label>项目<select v-model="planFilters.project_id" :disabled="busy" @change="searchPlans"><option value="">全部项目</option><option v-for="[id, name] in planProjects" :key="id" :value="String(id)">{{ name }}</option></select></label>
+        <label>机房<select v-model="planFilters.site" :disabled="busy" @change="searchPlans"><option value="">全部机房</option><option v-for="[id, name] in siteEntries" :key="id" :value="id">{{ name }}</option></select></label>
+        <label>网络<select v-model="planFilters.network" :disabled="busy" @change="searchPlans"><option value="">全部网络</option><option v-for="(name, id) in overview.networks" :key="id" :value="id">{{ name }}</option></select></label>
+        <label>发版状态<select v-model="planFilters.status" :disabled="busy" @change="searchPlans"><option value="">全部状态</option><option v-for="state in planStatuses" :key="state" :value="state">{{ states[state] }}</option></select></label>
+        <label>版本号<input v-model.trim="planFilters.version" type="search" placeholder="支持模糊搜索" @input="schedulePlanSearch" /></label>
+        <label>起始日期<input v-model="planFilters.start" type="date" :max="planFilters.end || undefined" :disabled="busy" @change="searchPlans" /></label>
+        <label>截止日期<input v-model="planFilters.end" type="date" :min="planFilters.start || undefined" :disabled="busy" @change="searchPlans" /></label>
       </form>
       <div class="release-table" tabindex="0" aria-label="发版计划">
         <table>

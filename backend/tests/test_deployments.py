@@ -380,6 +380,7 @@ def test_plan_filters_and_pagination_keep_open_plans_before_history(gitlab_main)
         assert [item["id"] for item in result["items"]] == [plan["id"]]
     ready_only = operator.get(f"{ROOT}/plans", params={**filters, "status": "ready", "site": "shanghai", "page": 4}).json()
     assert (ready_only["total"], ready_only["page"], ready_only["items"][0]["id"]) == (1, 1, ready["id"])
+    assert operator.get(f"{ROOT}/plans", params={**filters, "version": "0.0", "page": 1}).json()["total"] == 3
     assert operator.get(f"{ROOT}/plans?include_open=false&page=1").json()["total"] == 0
 
 
